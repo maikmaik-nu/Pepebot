@@ -10,8 +10,8 @@ TG_TOKEN = os.getenv("TELEGRAM_TOKEN")
 TG_CHAT = os.getenv("TELEGRAM_CHAT_ID")
 SYMBOL = "PEPEUSDC"
 
-# CHECK 1: EU endpoint, anders 401 op .com
-session = HTTP(testnet=False, api_key=KEY, api_secret=SECRET, demo=False, endpoint="https://api.bybit.eu")
+session = HTTP(testnet=False, api_key=KEY, api_secret=SECRET, demo=False)
+session.endpoint = "https://api.bybit.eu"
 _started = False
 
 def tg(msg):
@@ -117,7 +117,6 @@ def bot_loop():
             print("Check fail", e)
         time.sleep(60)
 
-# CHECK 2: start ook met gunicorn, niet alleen met python app.py
 if not _started:
     _started = True
     threading.Thread(target=bot_loop, daemon=True).start()
