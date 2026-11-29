@@ -67,24 +67,23 @@ def signal():
     if len(closes_all) < 50:
         return False, False, 0
 
-    # LIVE - lopende candle meenemen, exact zoals 【entity-TradingView¦canonical_name=TradingView】 het tekent
+    # LIVE - lopende candle meenemen, exact zoals 【entity-TradingView¦canonical_name=TradingView】
     closes = closes_all
     highs = highs_all
     lows = lows_all
     n = len(closes)
 
-    # True Range
     trs = [0.0] * n
     for i in range(1, n):
         trs[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
 
-    # Wilder's ATR 14 = RMA, exact zoals 【entity-TradingView¦canonical_name=TradingView】 ta.atr(14)
+    # Wilder's ATR 14
     atr = [0.0] * n
     atr[14] = sum(trs[1:15]) / 14
     for i in range(15, n):
         atr[i] = (atr[i-1] * 13 + trs[i]) / 14
 
-    # UT Bot trailing stop, factor 4 - exact Pine logica
+    # UT Bot trailing stop, factor 4
     stops = [0.0] * n
     stops[14] = closes[14] - 4 * atr[14]
     for i in range(15, n):
@@ -101,11 +100,11 @@ def signal():
         else:
             stops[i] = c + nLoss
 
-    # Alleen crossover = echt UT Bot Alert signaal, maar nu live
-    ut_buy = closes[-1] > stops[-1] and closes[-2] <= stops[-2]
-    ut_sell = closes[-1] < stops[-1] and closes[-2] >= stops[-2]
+    # SIGNAAL-AAN, geen crossover
+    ut_buy = closes[-1] > stops[-1]
+    ut_sell = closes[-1] < stops[-1]
 
-    log(f"SIGNAL: PRICE={closes[-1]} STOP={stops[-1]} PREV_STOP={stops[-2]} BUY={ut_buy} SELL={ut_sell}")
+    log(f"SIGNAL: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
     return ut_buy, ut_sell, closes[-1]
 
 def place_buy(price, amount):
@@ -155,7 +154,6 @@ def check():
             ut_buy, ut_sell, prijs = signal()
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
 
-            # RENTE-OP-RENTE: altijd hele saldo
             if ut_buy and usdc >= 1 and pepe < 1000:
                 r = place_buy(prijs, usdc)
                 tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
@@ -194,7 +192,6 @@ def c():
 def t():
     return jsonify(get("/v5/account/wallet-balance", {"accountType": "UNIFIED"}))
 
-# Start bij import, anders draait hij op Render met gunicorn nooit
 threading.Thread(target=loop, daemon=True).start()
 
 if __name__ == "__main__":
