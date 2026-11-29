@@ -116,6 +116,11 @@ def bot_loop():
             print("Check fail", e)
         time.sleep(60)
 
+# FIX: start nu ook met gunicorn, niet alleen met python app.py
+if not _started:
+    _started = True
+    threading.Thread(target=bot_loop, daemon=True).start()
+
 @app.route("/")
 def home():
     return "Bot leeft"
@@ -133,7 +138,4 @@ def test_key():
         return {"status": "ERROR", "error": str(e)}
 
 if __name__ == "__main__":
-    if not _started:
-        _started = True
-        threading.Thread(target=bot_loop, daemon=True).start()
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
