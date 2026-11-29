@@ -12,7 +12,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 SYMBOL = "PEPEUSDC"
 RECV_WINDOW = "5000"
 CHUNK_USDC = 10
-CHUNK_PEPE = 200000
+CHUNK_PEPE = 2500000
 check_lock = threading.Lock()
 
 def log(m):
