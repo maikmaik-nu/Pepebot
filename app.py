@@ -74,6 +74,10 @@ def buy():
     live = get_live_price()
     amount = usdc - 0.5
     qty = int(amount / live)
+    # FIX: onder Bybit-max + afronden op 1000
+    if qty > 27000000:
+        qty = 27000000
+    qty = (qty // 1000) * 1000
     print(f"ORDER Buy qty={qty} amount={amount} live={live}")
     try:
         res = session.place_order(category="spot", symbol=SYMBOL, side="Buy", orderType="Market", qty=str(qty))
@@ -88,6 +92,7 @@ def sell_all():
     if pepe <= 0:
         return
     qty = int(pepe)
+    qty = (qty // 1000) * 1000
     print(f"ORDER Sell qty={qty}")
     try:
         res = session.place_order(category="spot", symbol=SYMBOL, side="Sell", orderType="Market", qty=str(qty))
