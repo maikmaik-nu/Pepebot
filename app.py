@@ -1,146 +1,263 @@
-import os, time, threading, requests
-from flask import Flask
-from pybit.unified_trading import HTTP
+import os, time, math, hmac, hashlib, threading, requests, json
+from flask import Flask, jsonify
 
 app = Flask(__name__)
 
-KEY = os.getenv("BYBIT_API_KEY")
-SECRET = os.getenv("BYBIT_API_SECRET")
-TG_TOKEN = os.getenv("TELEGRAM_TOKEN")
-TG_CHAT = os.getenv("TELEGRAM_CHAT_ID")
+API_KEY = os.getenv("BYBIT_API_KEY", "")
+API_SECRET = os.getenv("BYBIT_API_SECRET", "")
+BASE_URL = "https://api.bybit.eu"
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+
 SYMBOL = "PEPEUSDC"
+RECV_WINDOW = "5000"
 
-session = HTTP(testnet=False, api_key=KEY, api_secret=SECRET, demo=False)
-session.endpoint = "https://api.bybit.eu"
-_started = False
+bought_price = 0
+bought_qty = 0
+check_lock = threading.Lock()
 
-def tg(msg):
-    if not TG_TOKEN or not TG_CHAT:
+def log(m):
+    print(m, flush=True)
+
+def sign_get(params, t):
+    q = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
+    payload = f"{t}{API_KEY}{RECV_WINDOW}{q}"
+    return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+def sign_post(body, t):
+    payload = f"{t}{API_KEY}{RECV_WINDOW}{body}"
+    return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+def get_wallet():
+    t = str(int(time.time() * 1000))
+    params = {"accountType": "UNIFIED"}
+    headers = {
+        "X-BAPI-API-KEY": API_KEY,
+        "X-BAPI-TIMESTAMP": t,
+        "X-BAPI-RECV-WINDOW": RECV_WINDOW,
+        "X-BAPI-SIGN": sign_get(params, t),
+    }
+    r = requests.get(f"{BASE_URL}/v5/account/wallet-balance", params=params, headers=headers, timeout=10)
+    j = r.json()
+    if j.get("retCode") != 0:
+        log(f"Balance fail SPOT: {j}")
+        return 0.0, 0.0
+    usdc = 0.0
+    pepe = 0.0
+    try:
+        coins = j["result"]["list"][0]["coin"]
+        for c in coins:
+            if c["coin"] == "USDC":
+                usdc = float(c.get("walletBalance", 0))
+            if c["coin"] == "PEPE":
+                pepe = float(c.get("walletBalance", 0))
+    except Exception as e:
+        log(f"Wallet parse fail: {e}")
+    return usdc, pepe
+
+def get_price():
+    try:
+        r = requests.get(f"{BASE_URL}/v5/market/tickers", params={"category": "spot", "symbol": SYMBOL}, timeout=10)
+        j = r.json()
+        return float(j["result"]["list"][0]["lastPrice"])
+    except Exception as e:
+        log(f"Price fail: {e}")
+        return 0.0
+
+def send_telegram(msg):
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         return
     try:
-        requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                      json={"chat_id": TG_CHAT, "text": msg}, timeout=10)
-    except Exception:
-        pass
+        requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+                      data={"chat_id": TELEGRAM_CHAT_ID, "text": msg}, timeout=10)
+    except Exception as e:
+        log(f"Telegram fail: {e}")
 
-def get_klines(limit=200):
-    r = session.get_kline(category="spot", symbol=SYMBOL, interval="15", limit=limit)
-    lst = r["result"]["list"][::-1]
-    closes = [float(x[4]) for x in lst]
-    highs = [float(x[2]) for x in lst]
-    lows = [float(x[3]) for x in lst]
-    return closes, highs, lows
+def get_klines():
+    try:
+        r = requests.get(f"{BASE_URL}/v5/market/kline",
+                         params={"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 200}, timeout=10)
+        j = r.json()
+        rows = j["result"]["list"]
+        rows = sorted(rows, key=lambda x: int(x[0]))
+        return rows
+    except Exception as e:
+        log(f"Kline fail: {e}")
+        return []
 
-def get_live_price():
-    r = session.get_tickers(category="spot", symbol=SYMBOL)
-    return float(r["result"]["list"][0]["lastPrice"])
+def get_signal():
+    # ALLEEN UT Bot (key value 4, ATR period 14, factor 1)
+    rows = get_klines()
+    if len(rows) < 50:
+        return False, 0.0
 
-def utbot_stop(closes, highs, lows, key_value=4, atr_period=14):
-    trs = []
-    for i in range(1, len(closes)):
-        tr = max(highs[i]-lows[i], abs(highs[i]-closes[i-1]), abs(lows[i]-closes[i-1]))
-        trs.append(tr)
-    atr_val = sum(trs[:atr_period]) / atr_period
-    for tr in trs[atr_period:]:
-        atr_val = (atr_val*(atr_period-1)+tr)/atr_period
-    nloss = key_value * atr_val
-    stop = closes[0]
-    for i in range(1, len(closes)):
-        c = closes[i]
-        prev_stop = stop
-        if c > prev_stop and closes[i-1] > prev_stop:
-            stop = max(prev_stop, c - nloss)
-        elif c < prev_stop and closes[i-1] < prev_stop:
-            stop = min(prev_stop, c + nloss)
-        elif c > prev_stop:
-            stop = c - nloss
+    closes = [float(x[4]) for x in rows]
+    highs = [float(x[2]) for x in rows]
+    lows = [float(x[3]) for x in rows]
+
+    a = 4
+    c = 14
+    ut_tr = []
+    for i in range(len(closes)):
+        if i == 0:
+            ut_tr.append(highs[i] - lows[i])
         else:
-            stop = c + nloss
-    return stop
+            ut_tr.append(max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1])))
+    xatr = []
+    for i in range(len(ut_tr)):
+        if i < c:
+            xatr.append(sum(ut_tr[:i+1]) / (i+1))
+        else:
+            xatr.append((xatr[-1] * (c - 1) + ut_tr[i]) / c)
+    nloss = [a * xatr[i] for i in range(len(closes))]
+    src = closes
+    trailing = [0.0] * len(closes)
+    ut_up = [True] * len(closes)
+    for i in range(1, len(closes)):
+        if src[i] > trailing[i-1]:
+            trailing[i] = max(trailing[i-1], src[i] - nloss[i])
+            ut_up[i] = True
+        elif src[i] < trailing[i-1]:
+            trailing[i] = min(trailing[i-1], src[i] + nloss[i])
+            ut_up[i] = False
+        else:
+            trailing[i] = trailing[i-1]
+            ut_up[i] = ut_up[i-1]
+    ut_buy = ut_up[-1]
 
-def get_balances():
-    r = session.get_wallet_balance(accountType="UNIFIED")
-    coins = r["result"]["list"][0]["coin"]
-    bal = {c["coin"]: float(c["walletBalance"]) for c in coins}
-    return bal.get("USDC", 0), bal.get("PEPE", 0)
+    return ut_buy, closes[-1]
 
-def buy():
-    usdc, pepe = get_balances()
-    if pepe > 0:
-        return
-    if usdc < 10:
-        print(f"Te weinig USDC: {usdc}")
-        return
-    live = get_live_price()
-    amount = usdc - 0.5
-    qty = int(amount / live)
-    # FIX: onder Bybit-max + afronden op 1000
-    if qty > 27000000:
-        qty = 27000000
-    qty = (qty // 1000) * 1000
-    print(f"ORDER Buy qty={qty} amount={amount} live={live}")
-    try:
-        res = session.place_order(category="spot", symbol=SYMBOL, side="Buy", orderType="Market", qty=str(qty))
-        print("BUY OK", res)
-        tg(f"PEPE GEKOCHT qty={qty} voor {amount:.2f} USDC prijs={live}")
-    except Exception as e:
-        print("BUY afgewezen", e)
-        tg(f"BUY afgewezen: {e}")
+def place_buy(price, amount):
+    global bought_price, bought_qty
+    total = math.floor((amount / price) / 1000) * 1000
+    if total <= 0:
+        return {"ok": False, "msg": "qty 0"}
+    done = 0
+    results = []
+    while done < total:
+        q = math.floor(min(2500000, total - done) / 1000) * 1000
+        if q <= 0:
+            break
+        t = str(int(time.time() * 1000))
+        body_obj = {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(int(q))}
+        body = json.dumps(body_obj)
+        headers = {
+            "X-BAPI-API-KEY": API_KEY,
+            "X-BAPI-TIMESTAMP": t,
+            "X-BAPI-RECV-WINDOW": RECV_WINDOW,
+            "X-BAPI-SIGN": sign_post(body, t),
+            "Content-Type": "application/json",
+        }
+        try:
+            r = requests.post(f"{BASE_URL}/v5/order/create", data=body, headers=headers, timeout=10)
+            j = r.json()
+            log(f"BUY part {q}: {j}")
+            results.append(j)
+            if j.get("retCode") == 0:
+                done += q
+            else:
+                return {"ok": False, "msg": str(j), "done": done}
+        except Exception as e:
+            log(f"BUY fail: {e}")
+            return {"ok": False, "msg": str(e), "done": done}
+        time.sleep(0.5)
+    bought_price = price
+    bought_qty = done
+    send_telegram(f"PEPE GEKOCHT\nPrijs: {price}\nQty: {done}")
+    return {"ok": True, "done": done, "parts": results}
 
-def sell_all():
-    usdc, pepe = get_balances()
-    if pepe <= 0:
-        return
-    qty = int(pepe)
-    qty = (qty // 1000) * 1000
-    print(f"ORDER Sell qty={qty}")
-    try:
-        res = session.place_order(category="spot", symbol=SYMBOL, side="Sell", orderType="Market", qty=str(qty))
-        print("SELL OK", res)
-        tg(f"PEPE VERKOCHT qty={qty}")
-    except Exception as e:
-        print("SELL afgewezen", e)
+def place_sell(price, qty):
+    total = math.floor(qty / 1000) * 1000
+    if total <= 0:
+        return {"ok": False, "msg": "qty 0"}
+    done = 0
+    results = []
+    while done < total:
+        q = math.floor(min(2500000, total - done) / 1000) * 1000
+        if q <= 0:
+            break
+        t = str(int(time.time() * 1000))
+        body_obj = {"category": "spot", "symbol": SYMBOL, "side": "Sell", "orderType": "Market", "qty": str(int(q))}
+        body = json.dumps(body_obj)
+        headers = {
+            "X-BAPI-API-KEY": API_KEY,
+            "X-BAPI-TIMESTAMP": t,
+            "X-BAPI-RECV-WINDOW": RECV_WINDOW,
+            "X-BAPI-SIGN": sign_post(body, t),
+            "Content-Type": "application/json",
+        }
+        try:
+            r = requests.post(f"{BASE_URL}/v5/order/create", data=body, headers=headers, timeout=10)
+            j = r.json()
+            log(f"SELL part {q}: {j}")
+            results.append(j)
+            if j.get("retCode") == 0:
+                done += q
+            else:
+                return {"ok": False, "msg": str(j), "done": done}
+        except Exception as e:
+            log(f"SELL fail: {e}")
+            return {"ok": False, "msg": str(e), "done": done}
+        time.sleep(0.5)
+    send_telegram(f"PEPE VERKOCHT\nPrijs: {price}\nQty: {done}")
+    return {"ok": True, "done": done, "parts": results}
 
 def check():
-    closes, highs, lows = get_klines()
-    stop = utbot_stop(closes, highs, lows, 4, 14)
-    live = get_live_price()
-    buy_signal = live > stop
-    sell_signal = live < stop
-    usdc, pepe = get_balances()
-    print(f"CHECK: USDC={usdc} PEPE={pepe} LIVE={live} UT_STOP={stop} BUY={buy_signal} SELL={sell_signal}")
-    if buy_signal and pepe == 0:
-        buy()
-    elif sell_signal and pepe > 0:
-        sell_all()
-
-def bot_loop():
-    while True:
-        try:
-            check()
-        except Exception as e:
-            print("Check fail", e)
-        time.sleep(60)
-
-if not _started:
-    _started = True
-    threading.Thread(target=bot_loop, daemon=True).start()
+    global bought_price, bought_qty
+    if not check_lock.acquire(blocking=False):
+        return
+    try:
+        prijs = get_price()
+        if prijs == 0:
+            return
+        usdc, pepe = get_wallet()
+        log(f"CHECK: USDT 0.0 USDC={usdc} PEPE={pepe}")
+        ut, live = get_signal()
+        up = ut
+        down = (not ut)
+        log(f"SYMBOL PEPEUSDC UP={up} UT={ut} LIVE={live} PRIJS={prijs}")
+        if usdc >= 1:
+            log(f"ORDER Buy qty={math.floor((usdc/prijs)/1000)*1000} amount={usdc}")
+        # RENTE-OP-RENTE: tradet met hele saldo
+        if up and usdc >= 1 and pepe == 0:
+            r = place_buy(prijs, usdc)
+            if not r.get("ok"):
+                log(f"BUY afgewezen - {r.get('msg')}")
+        elif down and pepe >= 1:
+            r = place_sell(prijs, pepe)
+            if not r.get("ok"):
+                log(f"SELL afgewezen - {r.get('msg')}")
+        else:
+            log(f"No trade: up={up} down={down} usdc={usdc} pepe={pepe}")
+    except Exception as e:
+        log(f"Check fail: {e}")
+    finally:
+        check_lock.release()
 
 @app.route("/")
-def home():
-    return "Bot leeft"
+def index():
+    return jsonify({"status": "live", "symbol": SYMBOL})
 
-@app.route("/ping")
-def ping():
-    return "pong"
+@app.route("/buy")
+def buy():
+    check()
+    return jsonify({"ok": True})
 
-@app.route("/test-key")
-def test_key():
-    try:
-        usdc, pepe = get_balances()
-        return {"status": "OK", "USDC": usdc, "PEPE": pepe}
-    except Exception as e:
-        return {"status": "ERROR", "error": str(e)}
+@app.route("/sell")
+def sell():
+    prijs = get_price()
+    _, pepe = get_wallet()
+    if pepe >= 1:
+        return jsonify(place_sell(prijs, pepe))
+    return jsonify({"ok": False, "msg": "geen PEPE"})
+
+@app.route("/check")
+def check_route():
+    check()
+    return jsonify({"ok": True})
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    check()
+    while True:
+        time.sleep(60)
+        check()
