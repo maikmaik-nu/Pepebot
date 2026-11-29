@@ -67,10 +67,10 @@ def signal():
     if len(closes_all) < 50:
         return False, False, 0
 
-    # Alleen gesloten candles - TradingView tekent pas bij close
-    closes = closes_all[:-1]
-    highs = highs_all[:-1]
-    lows = lows_all[:-1]
+    # LIVE - lopende candle meenemen, exact zoals 【entity-TradingView¦canonical_name=TradingView】 het tekent
+    closes = closes_all
+    highs = highs_all
+    lows = lows_all
     n = len(closes)
 
     # True Range
@@ -78,7 +78,7 @@ def signal():
     for i in range(1, n):
         trs[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
 
-    # Wilder's ATR 14 = RMA, exact zoals TradingView ta.atr(14)
+    # Wilder's ATR 14 = RMA, exact zoals 【entity-TradingView¦canonical_name=TradingView】 ta.atr(14)
     atr = [0.0] * n
     atr[14] = sum(trs[1:15]) / 14
     for i in range(15, n):
@@ -101,7 +101,7 @@ def signal():
         else:
             stops[i] = c + nLoss
 
-    # Alleen crossover = echt UT Bot Alert signaal
+    # Alleen crossover = echt UT Bot Alert signaal, maar nu live
     ut_buy = closes[-1] > stops[-1] and closes[-2] <= stops[-2]
     ut_sell = closes[-1] < stops[-1] and closes[-2] >= stops[-2]
 
