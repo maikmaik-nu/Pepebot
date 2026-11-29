@@ -11,6 +11,7 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 SYMBOL = "PEPEUSDC"
 RECV_WINDOW = "5000"
+MIN_PEPE = 1000
 
 bought_price = 0
 bought_qty = 0
@@ -20,13 +21,11 @@ def log(m):
     print(m, flush=True)
 
 def sign_get(params, t):
-    # Bybit V5 GET: timestamp + api_key + recv_window + queryString
     q = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
     payload = f"{t}{API_KEY}{RECV_WINDOW}{q}"
     return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 def sign_post(body_str, t):
-    # Bybit V5 POST: timestamp + api_key + recv_window + JSON-body (compact)
     payload = f"{t}{API_KEY}{RECV_WINDOW}{body_str}"
     return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
@@ -87,18 +86,17 @@ def signal():
     if len(closes_all) < 50:
         return False, False, 0
 
-    # ALLEEN gesloten candles - lopende candle weggooien
-    closes = closes_all[:-1]
-    highs = highs_all[:-1]
-    lows = lows_all[:-1]
+    # LIVE candle meenemen - precies zoals 【entity-TradingView¦canonical_name=TradingView】 UT Bot
+    closes = closes_all
+    highs = highs_all
+    lows = lows_all
     n = len(closes)
 
-    # True Range
     trs = [0.0] * n
     for i in range(1, n):
         trs[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
 
-    # Wilder's ATR (RMA) - periode 14, zoals Pine: atr = rma(tr, 14)
+    # Wilder's ATR - periode 14
     atr = [0.0] * n
     atr[14] = sum(trs[1:15]) / 14
     for i in range(15, n):
@@ -106,7 +104,6 @@ def signal():
 
     # UT Bot trailing stop - factor 4
     stops = [0.0] * n
-    # Eerste stop
     stops[14] = closes[14] - 4 * atr[14]
 
     for i in range(15, n):
@@ -171,14 +168,12 @@ def place_sell(price, amount):
             break
         done += q
         time.sleep(1)
-    # Alleen resetten als sell echt gelukt is
     if success and done > 0:
         bought_price = 0
         bought_qty = 0
     return res
 
 def check():
-    # Nooit 2 checks tegelijk - voorkomt dubbele buy
     if not check_lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
@@ -190,12 +185,12 @@ def check():
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
 
             # RENTE-OP-RENTE: tradet met hele saldo
-            if ut_buy and usdc >= 1 and pepe == 0:
+            if ut_buy and usdc >= 1 and pepe < MIN_PEPE:
                 r = place_buy(prijs, usdc)
                 tg(f"PEPE GEKOCHT: {bought_qty} voor {usdc} USDC @ {prijs}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
                 return {"status": "bought", "result": r}
 
-            if ut_sell and pepe > 0:
+            if ut_sell and pepe >= MIN_PEPE:
                 r = place_sell(prijs, pepe)
                 tg(f"PEPE VERKOCHT: {pepe} @ {prijs}" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
                 return {"status": "sold", "result": r}
@@ -210,7 +205,7 @@ def check():
 def loop():
     while True:
         check()
-        time.sleep(60)
+        time.sleep(15)
 
 @app.route("/")
 def home():
