@@ -100,7 +100,7 @@ def signal():
     return ut_buy, ut_sell, closes[-1]
 
 def place_buy(price, amount_usdc):
-    # BELANGRIJK: Bij Bybit Market Buy is qty in USDC, niet in PEPE
+    # BELANGRIJK: Bij 【entity-Bybit¦canonical_name=Bybit】 Market Buy is qty in USDC, niet in PEPE
     if amount_usdc <= 0:
         return {}
     done = 0
@@ -112,7 +112,8 @@ def place_buy(price, amount_usdc):
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(q)})
         log(f"ORDER Buy {q} USDC {done+q}/{amount_usdc} USDC -> {res}")
         if res.get("retCode") != 0:
-            break
+            time.sleep(1)
+            continue
         done += q
         time.sleep(0.5)
     return res
