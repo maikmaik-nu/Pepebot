@@ -13,6 +13,7 @@ SYMBOL = "PEPEUSDC"
 RECV_WINDOW = "5000"
 CHUNK_USDC = 10
 CHUNK_PEPE = 2500000
+MIN_USDC = 5
 check_lock = threading.Lock()
 
 def log(m):
@@ -100,33 +101,36 @@ def signal():
     return ut_buy, ut_sell, closes[-1]
 
 def place_buy(price, amount_usdc):
-    # BELANGRIJK: Bij 【entity-Bybit¦canonical_name=Bybit】 Market Buy is qty in USDC, niet in PEPE
-    if amount_usdc <= 0:
+    if amount_usdc < MIN_USDC:
+        log(f"BUY SKIP: {amount_usdc} USDC te klein, min is {MIN_USDC}")
         return {}
     done = 0
     res = {}
     while done < amount_usdc:
-        q = min(CHUNK_USDC, amount_usdc - done)
-        if q <= 0:
-            break
+        rest = amount_usdc - done
+        q = min(CHUNK_USDC, rest)
+        if rest - q > 0 and rest - q < MIN_USDC:
+            q = rest
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(q)})
         log(f"ORDER Buy {q} USDC {done+q}/{amount_usdc} USDC -> {res}")
         if res.get("retCode") != 0:
-            time.sleep(1)
-            continue
+            break
         done += q
         time.sleep(0.5)
     return res
 
 def place_sell(price, amount_pepe):
-    # Bij Sell is qty wel in PEPE
     total = math.floor(amount_pepe / 1000) * 1000
-    if total <= 0:
+    if total <= 0 or total * price < MIN_USDC:
+        log(f"SELL SKIP: {total} PEPE te klein, waarde < {MIN_USDC} USDC")
         return {}
     done = 0
     res = {}
     while done < total:
-        q = math.floor(min(CHUNK_PEPE, total - done) / 1000) * 1000
+        rest = total - done
+        q = math.floor(min(CHUNK_PEPE, rest) / 1000) * 1000
+        if rest - q > 0 and (rest - q) * price < MIN_USDC:
+            q = math.floor(rest / 1000) * 1000
         if q <= 0:
             break
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Sell", "orderType": "Market", "qty": str(int(q))})
@@ -147,7 +151,7 @@ def check():
             pepe = b.get("PEPE", 0)
             ut_buy, ut_sell, prijs = signal()
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
-            if ut_buy and usdc >= 1 and pepe < 1000:
+            if ut_buy and usdc >= 5 and pepe < 1000:
                 r = place_buy(prijs, usdc)
                 tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
                 return {"status": "bought", "result": r}
