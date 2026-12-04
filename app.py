@@ -14,7 +14,9 @@ RECV_WINDOW = "5000"
 CHUNK_USDC = 10
 CHUNK_PEPE = 2500000
 MIN_USDC = 5
+PEPE_STEP = 1000
 check_lock = threading.Lock()
+last_candle = 0
 
 def log(m):
     print(m, flush=True)
@@ -62,16 +64,19 @@ def candles():
     d = get("/v5/market/kline", {"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 200})
     lst = sorted(d.get("result", {}).get("list", []), key=lambda x: int(x[0]))
     if len(lst) < 50:
-        return [], [], []
-    return [float(x[4]) for x in lst], [float(x[2]) for x in lst], [float(x[3]) for x in lst]
+        return [], [], [], []
+    return [float(x[4]) for x in lst], [float(x[2]) for x in lst], [float(x[3]) for x in lst], [int(x[0]) for x in lst]
 
 def signal():
-    closes_all, highs_all, lows_all = candles()
+    closes_all, highs_all, lows_all, times_all = candles()
     if len(closes_all) < 50:
-        return False, False, 0
-    closes = closes_all
-    highs = highs_all
-    lows = lows_all
+        return False, False, 0, 0
+    # Laatste open candle weggooien, alleen gesloten candles
+    closes = closes_all[:-1]
+    highs = highs_all[:-1]
+    lows = lows_all[:-1]
+    candle_time = times_all[-2]
+
     n = len(closes)
     trs = [0.0] * n
     for i in range(1, n):
@@ -97,30 +102,35 @@ def signal():
             stops[i] = c + nLoss
     ut_buy = closes[-1] > stops[-1]
     ut_sell = closes[-1] < stops[-1]
-    log(f"SIGNAL: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
-    return ut_buy, ut_sell, closes[-1]
+    log(f"SIGNAL: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell} CANDLE={candle_time}")
+    return ut_buy, ut_sell, closes[-1], candle_time
 
 def place_buy(price, amount_usdc):
     if amount_usdc < MIN_USDC:
         log(f"BUY SKIP: {amount_usdc} USDC te klein, min is {MIN_USDC}")
         return {}
-    done = 0
+    done_usdc = 0
     res = {}
-    while done < amount_usdc:
-        rest = amount_usdc - done
-        q = min(CHUNK_USDC, rest)
-        if rest - q > 0 and rest - q < MIN_USDC:
-            q = rest
-        res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(q)})
-        log(f"ORDER Buy {q} USDC {done+q}/{amount_usdc} USDC -> {res}")
+    while done_usdc < amount_usdc:
+        rest = amount_usdc - done_usdc
+        q_usdc = min(CHUNK_USDC, rest)
+        if rest - q_usdc > 0 and rest - q_usdc < MIN_USDC:
+            q_usdc = rest
+        # USDC -> PEPE omrekenen, afronden op 1000 PEPE voor Bybit
+        q_pepe = math.floor((q_usdc / price) / PEPE_STEP) * PEPE_STEP
+        if q_pepe <= 0 or q_pepe * price < MIN_USDC:
+            # rest is te klein geworden, stop
+            break
+        res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(int(q_pepe))})
+        log(f"ORDER Buy {q_pepe} PEPE (~{q_usdc} USDC) {done_usdc+q_usdc}/{amount_usdc} USDC -> {res}")
         if res.get("retCode") != 0:
             break
-        done += q
+        done_usdc += q_usdc
         time.sleep(0.5)
     return res
 
 def place_sell(price, amount_pepe):
-    total = math.floor(amount_pepe / 1000) * 1000
+    total = math.floor(amount_pepe / PEPE_STEP) * PEPE_STEP
     if total <= 0 or total * price < MIN_USDC:
         log(f"SELL SKIP: {total} PEPE te klein, waarde < {MIN_USDC} USDC")
         return {}
@@ -128,9 +138,9 @@ def place_sell(price, amount_pepe):
     res = {}
     while done < total:
         rest = total - done
-        q = math.floor(min(CHUNK_PEPE, rest) / 1000) * 1000
+        q = math.floor(min(CHUNK_PEPE, rest) / PEPE_STEP) * PEPE_STEP
         if rest - q > 0 and (rest - q) * price < MIN_USDC:
-            q = math.floor(rest / 1000) * 1000
+            q = math.floor(rest / PEPE_STEP) * PEPE_STEP
         if q <= 0:
             break
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Sell", "orderType": "Market", "qty": str(int(q))})
@@ -142,6 +152,7 @@ def place_sell(price, amount_pepe):
     return res
 
 def check():
+    global last_candle
     if not check_lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
@@ -149,16 +160,31 @@ def check():
             b = balance()
             usdc = b.get("USDC", 0)
             pepe = b.get("PEPE", 0)
-            ut_buy, ut_sell, prijs = signal()
+            ut_buy, ut_sell, prijs, candle_time = signal()
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
-            if ut_buy and usdc >= 5 and pepe < 1000:
+
+            # Deze candle al gehandeld? Dan niks doen
+            if candle_time == 0 or candle_time == last_candle:
+                return {"status": "no-trade", "reason": "candle al gehandeld"}
+
+            if ut_buy and usdc >= MIN_USDC:
                 r = place_buy(prijs, usdc)
-                tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+                if r.get("retCode") == 0:
+                    last_candle = candle_time
+                    tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}")
+                else:
+                    tg(f"BUY AFGEWEZEN: {r}")
                 return {"status": "bought", "result": r}
-            if ut_sell and pepe >= 1000:
+
+            if ut_sell and pepe * prijs >= MIN_USDC:
                 r = place_sell(prijs, pepe)
-                tg(f"PEPE VERKOCHT: {pepe} @ {prijs}" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+                if r.get("retCode") == 0:
+                    last_candle = candle_time
+                    tg(f"PEPE VERKOCHT: {pepe} @ {prijs}")
+                else:
+                    tg(f"SELL AFGEWEZEN: {r}")
                 return {"status": "sold", "result": r}
+
             return {"status": "no-trade"}
         except Exception as e:
             log(f"CHECK FAIL {e}")
