@@ -15,6 +15,10 @@ CHUNK_USDC = 10
 CHUNK_PEPE = 2500000
 check_lock = threading.Lock()
 
+# UT BOT instellingen
+UT_ATR = 14
+UT_MULT = 4
+
 def log(m):
     print(m, flush=True)
 
@@ -64,28 +68,25 @@ def candles():
         return [], [], []
     return [float(x[4]) for x in lst], [float(x[2]) for x in lst], [float(x[3]) for x in lst]
 
-def signal():
-    closes_all, highs_all, lows_all = candles()
-    if len(closes_all) < 50:
+def utbot():
+    closes, highs, lows = candles()
+    if len(closes) < 50:
         return False, False, 0
-    closes = closes_all
-    highs = highs_all
-    lows = lows_all
     n = len(closes)
     trs = [0.0] * n
     for i in range(1, n):
         trs[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
     atr = [0.0] * n
-    atr[14] = sum(trs[1:15]) / 14
-    for i in range(15, n):
-        atr[i] = (atr[i-1] * 13 + trs[i]) / 14
+    atr[UT_ATR] = sum(trs[1:UT_ATR+1]) / UT_ATR
+    for i in range(UT_ATR+1, n):
+        atr[i] = (atr[i-1] * (UT_ATR-1) + trs[i]) / UT_ATR
     stops = [0.0] * n
-    stops[14] = closes[14] - 4 * atr[14]
-    for i in range(15, n):
+    stops[UT_ATR] = closes[UT_ATR] - UT_MULT * atr[UT_ATR]
+    for i in range(UT_ATR+1, n):
         c = closes[i]
         pc = closes[i-1]
         ps = stops[i-1]
-        nLoss = 4 * atr[i]
+        nLoss = UT_MULT * atr[i]
         if c > ps and pc > ps:
             stops[i] = max(ps, c - nLoss)
         elif c < ps and pc < ps:
@@ -96,18 +97,21 @@ def signal():
             stops[i] = c + nLoss
     ut_buy = closes[-1] > stops[-1]
     ut_sell = closes[-1] < stops[-1]
-    log(f"SIGNAL: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
+    log(f"UTBOT: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
     return ut_buy, ut_sell, closes[-1]
 
 def place_buy(price, amount_usdc):
-    # BELANGRIJK: Bij 【entity-Bybit¦canonical_name=Bybit】 Market Buy is qty in USDC, niet in PEPE
+    # Bij Bybit Market Buy is qty in USDC
     if amount_usdc <= 0:
         return {}
     done = 0
     res = {}
+    # FIX: rond totaal eerst af op 2 decimalen
+    amount_usdc = math.floor(amount_usdc * 100) / 100
     while done < amount_usdc:
-        q = min(CHUNK_USDC, amount_usdc - done)
-        if q <= 0:
+        # FIX: 170148 - max 2 decimalen, altijd naar beneden afronden
+        q = math.floor(min(CHUNK_USDC, amount_usdc - done) * 100) / 100
+        if q < 1:
             break
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(q)})
         log(f"ORDER Buy {q} USDC {done+q}/{amount_usdc} USDC -> {res}")
@@ -118,7 +122,6 @@ def place_buy(price, amount_usdc):
     return res
 
 def place_sell(price, amount_pepe):
-    # Bij Sell is qty wel in PEPE
     total = math.floor(amount_pepe / 1000) * 1000
     if total <= 0:
         return {}
@@ -144,7 +147,7 @@ def check():
             b = balance()
             usdc = b.get("USDC", 0)
             pepe = b.get("PEPE", 0)
-            ut_buy, ut_sell, prijs = signal()
+            ut_buy, ut_sell, prijs = utbot()
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
             if ut_buy and usdc >= 1 and pepe < 1000:
                 r = place_buy(prijs, usdc)
