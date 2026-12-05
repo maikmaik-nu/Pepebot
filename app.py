@@ -1,5 +1,5 @@
 import os, time, math, hmac, hashlib, threading, requests, json
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
@@ -9,6 +9,7 @@ BASE_URL = "https://api.bybit.eu"
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
+# In 【entity-TradingView¦canonical_name=TradingView】 gebruiken: BYBIT:PEPEUSDC - 15m - UT Bot Alerts 4 / 14
 SYMBOL = "PEPEUSDC"
 RECV_WINDOW = "5000"
 CHUNK_USDC = 10
@@ -61,7 +62,8 @@ def balance():
     return {"USDC": 0, "PEPE": 0}
 
 def candles():
-    d = get("/v5/market/kline", {"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 200})
+    # 1000 i.p.v. 200: zelfde lange historie als TradingView voor ATR / stop
+    d = get("/v5/market/kline", {"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 1000})
     lst = sorted(d.get("result", {}).get("list", []), key=lambda x: int(x[0]))
     if len(lst) < 50:
         return [], [], [], []
@@ -71,7 +73,7 @@ def signal():
     closes_all, highs_all, lows_all, times_all = candles()
     if len(closes_all) < 50:
         return False, False, 0, 0
-    # Laatste open candle weggooien, alleen gesloten candles
+    # Laatste open candle weggooien, alleen gesloten candles - net als TradingView op bar close
     closes = closes_all[:-1]
     highs = highs_all[:-1]
     lows = lows_all[:-1]
@@ -116,10 +118,8 @@ def place_buy(price, amount_usdc):
         q_usdc = min(CHUNK_USDC, rest)
         if rest - q_usdc > 0 and rest - q_usdc < MIN_USDC:
             q_usdc = rest
-        # USDC -> PEPE omrekenen, afronden op 1000 PEPE voor Bybit
         q_pepe = math.floor((q_usdc / price) / PEPE_STEP) * PEPE_STEP
         if q_pepe <= 0 or q_pepe * price < MIN_USDC:
-            # rest is te klein geworden, stop
             break
         res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(int(q_pepe))})
         log(f"ORDER Buy {q_pepe} PEPE (~{q_usdc} USDC) {done_usdc+q_usdc}/{amount_usdc} USDC -> {res}")
@@ -163,7 +163,6 @@ def check():
             ut_buy, ut_sell, prijs, candle_time = signal()
             log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
 
-            # Deze candle al gehandeld? Dan niks doen
             if candle_time == 0 or candle_time == last_candle:
                 return {"status": "no-trade", "reason": "candle al gehandeld"}
 
@@ -194,8 +193,13 @@ def check():
 
 def loop():
     while True:
+        # Wacht tot vlak na candle-sluiting: :01, :16, :31, :46
+        # Zelfde gesloten candle als TradingView ziet
+        now = time.time()
+        next_close = ((int(now // 900) + 1) * 900) + 5
+        sleep_s = max(1, next_close - now)
+        time.sleep(sleep_s)
         check()
-        time.sleep(60)
 
 @app.route("/")
 def home():
