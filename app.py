@@ -19,6 +19,10 @@ check_lock = threading.Lock()
 UT_ATR = 14
 UT_MULT = 4
 
+# Onthoud op welke dichte candle we al gehandeld hebben
+# Zo handelt hij maar 1x per candle en vreet hij geen winst op
+LAST_TRADED_CANDLE = None
+
 def log(m):
     print(m, flush=True)
 
@@ -50,28 +54,34 @@ def tg(m):
             pass
 
 def balance():
-    for acc in ["UNIFIED", "SPOT"]:
-        try:
-            d = get("/v5/account/wallet-balance", {"accountType": acc})
-            coins = d.get("result", {}).get("list", [{}])[0].get("coin", [])
-            b = {c["coin"]: float(c.get("walletBalance", 0) or 0) for c in coins}
-            if b.get("USDC", 0) > 0 or b.get("PEPE", 0) > 0:
-                return b
-        except Exception as e:
-            log(f"BALANCE FAIL {acc} {e}")
-    return {"USDC": 0, "PEPE": 0}
+    # Alleen UNIFIED. Funding wordt nooit aangeraakt en blijft los groeien.
+    try:
+        d = get("/v5/account/wallet-balance", {"accountType": "UNIFIED"})
+        coins = d.get("result", {}).get("list", [{}])[0].get("coin", [])
+        b = {c["coin"]: float(c.get("walletBalance", 0) or 0) for c in coins}
+        return b
+    except Exception as e:
+        log(f"BALANCE FAIL UNIFIED {e}")
+        return {"USDC": 0, "PEPE": 0}
 
 def candles():
     d = get("/v5/market/kline", {"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 200})
     lst = sorted(d.get("result", {}).get("list", []), key=lambda x: int(x[0]))
     if len(lst) < 50:
-        return [], [], []
-    return [float(x[4]) for x in lst], [float(x[2]) for x in lst], [float(x[3]) for x in lst]
+        return [], [], [], None
+    # AANPASSING: laatste candle is nog open, die negeren we.
+    # Voorlaatste is de laatste DICHTE candle, net als TradingView.
+    closed = lst[:-1]
+    candle_id = closed[-1][0]
+    closes = [float(x[4]) for x in closed]
+    highs = [float(x[2]) for x in closed]
+    lows = [float(x[3]) for x in closed]
+    return closes, highs, lows, candle_id
 
 def utbot():
-    closes, highs, lows = candles()
+    closes, highs, lows, candle_id = candles()
     if len(closes) < 50:
-        return False, False, 0
+        return False, False, 0, None
     n = len(closes)
     trs = [0.0] * n
     for i in range(1, n):
@@ -97,11 +107,11 @@ def utbot():
             stops[i] = c + nLoss
     ut_buy = closes[-1] > stops[-1]
     ut_sell = closes[-1] < stops[-1]
-    log(f"UTBOT: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
-    return ut_buy, ut_sell, closes[-1]
+    log(f"UTBOT DICHTE CANDLE {candle_id}: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
+    return ut_buy, ut_sell, closes[-1], candle_id
 
 def place_buy(price, amount_usdc):
-    # Bij Bybit Market Buy is qty in USDC
+    # Bij 【entity-Bybit¦canonical_name=Bybit】 Market Buy is qty in USDC
     if amount_usdc <= 0:
         return {}
     done = 0
@@ -140,6 +150,7 @@ def place_sell(price, amount_pepe):
     return res
 
 def check():
+    global LAST_TRADED_CANDLE
     if not check_lock.acquire(blocking=False):
         return {"status": "busy"}
     try:
@@ -147,15 +158,26 @@ def check():
             b = balance()
             usdc = b.get("USDC", 0)
             pepe = b.get("PEPE", 0)
-            ut_buy, ut_sell, prijs = utbot()
-            log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell}")
+            ut_buy, ut_sell, prijs, candle_id = utbot()
+            log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell} CANDLE={candle_id} LAST={LAST_TRADED_CANDLE}")
+            # AANPASSING: al op deze dichte candle gehandeld? Dan niks doen.
+            if candle_id is not None and candle_id == LAST_TRADED_CANDLE:
+                return {"status": "al-gehandeld-deze-candle"}
             if ut_buy and usdc >= 1 and pepe < 1000:
                 r = place_buy(prijs, usdc)
-                tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+                if r.get("retCode") == 0:
+                    LAST_TRADED_CANDLE = candle_id
+                    tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}")
+                else:
+                    tg(f"BUY AFGEWEZEN: {r}")
                 return {"status": "bought", "result": r}
             if ut_sell and pepe >= 1000:
                 r = place_sell(prijs, pepe)
-                tg(f"PEPE VERKOCHT: {pepe} @ {prijs}" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+                if r.get("retCode") == 0:
+                    LAST_TRADED_CANDLE = candle_id
+                    tg(f"PEPE VERKOCHT: {pepe} @ {prijs}")
+                else:
+                    tg(f"SELL AFGEWEZEN: {r}")
                 return {"status": "sold", "result": r}
             return {"status": "no-trade"}
         except Exception as e:
