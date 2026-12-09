@@ -1,27 +1,21 @@
 import os, time, math, hmac, hashlib, threading, requests, json
-from flask import Flask, jsonify
+from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
 API_KEY = os.getenv("BYBIT_API_KEY", "")
 API_SECRET = os.getenv("BYBIT_API_SECRET", "")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "pepe123")
 BASE_URL = "https://api.bybit.eu"
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-SYMBOL = "PEPEUSDC"
 RECV_WINDOW = "5000"
 CHUNK_USDC = 10
+CHUNK_USDT = 10
 CHUNK_PEPE = 2500000
+CHUNK_XRP = 100
 check_lock = threading.Lock()
-
-# UT BOT instellingen
-UT_ATR = 14
-UT_MULT = 4
-
-# Onthoud op welke dichte candle we al gehandeld hebben
-# Zo handelt hij maar 1x per candle en vreet hij geen winst op
-LAST_TRADED_CANDLE = None
 
 def log(m):
     print(m, flush=True)
@@ -62,86 +56,41 @@ def balance():
         return b
     except Exception as e:
         log(f"BALANCE FAIL UNIFIED {e}")
-        return {"USDC": 0, "PEPE": 0}
+        return {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
 
-def candles():
-    d = get("/v5/market/kline", {"category": "spot", "symbol": SYMBOL, "interval": "15", "limit": 200})
-    lst = sorted(d.get("result", {}).get("list", []), key=lambda x: int(x[0]))
-    if len(lst) < 50:
-        return [], [], [], None
-    # AANPASSING: laatste candle is nog open, die negeren we.
-    # Voorlaatste is de laatste DICHTE candle, net als TradingView.
-    closed = lst[:-1]
-    candle_id = closed[-1][0]
-    closes = [float(x[4]) for x in closed]
-    highs = [float(x[2]) for x in closed]
-    lows = [float(x[3]) for x in closed]
-    return closes, highs, lows, candle_id
-
-def utbot():
-    closes, highs, lows, candle_id = candles()
-    if len(closes) < 50:
-        return False, False, 0, None
-    n = len(closes)
-    trs = [0.0] * n
-    for i in range(1, n):
-        trs[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1]))
-    atr = [0.0] * n
-    atr[UT_ATR] = sum(trs[1:UT_ATR+1]) / UT_ATR
-    for i in range(UT_ATR+1, n):
-        atr[i] = (atr[i-1] * (UT_ATR-1) + trs[i]) / UT_ATR
-    stops = [0.0] * n
-    stops[UT_ATR] = closes[UT_ATR] - UT_MULT * atr[UT_ATR]
-    for i in range(UT_ATR+1, n):
-        c = closes[i]
-        pc = closes[i-1]
-        ps = stops[i-1]
-        nLoss = UT_MULT * atr[i]
-        if c > ps and pc > ps:
-            stops[i] = max(ps, c - nLoss)
-        elif c < ps and pc < ps:
-            stops[i] = min(ps, c + nLoss)
-        elif c > ps:
-            stops[i] = c - nLoss
-        else:
-            stops[i] = c + nLoss
-    ut_buy = closes[-1] > stops[-1]
-    ut_sell = closes[-1] < stops[-1]
-    log(f"UTBOT DICHTE CANDLE {candle_id}: PRICE={closes[-1]} STOP={stops[-1]} BUY={ut_buy} SELL={ut_sell}")
-    return ut_buy, ut_sell, closes[-1], candle_id
-
-def place_buy(price, amount_usdc):
-    # Bij 【entity-Bybit¦canonical_name=Bybit】 Market Buy is qty in USDC
-    if amount_usdc <= 0:
+def place_buy(symbol, amount_quote):
+    # Bij Bybit Market Buy is qty in USDC / USDT
+    if amount_quote <= 0:
         return {}
     done = 0
     res = {}
-    # FIX: rond totaal eerst af op 2 decimalen
-    amount_usdc = math.floor(amount_usdc * 100) / 100
-    while done < amount_usdc:
-        # FIX: 170148 - max 2 decimalen, altijd naar beneden afronden
-        q = math.floor(min(CHUNK_USDC, amount_usdc - done) * 100) / 100
+    amount_quote = math.floor(amount_quote * 100) / 100
+    chunk = CHUNK_USDC if symbol == "PEPEUSDC" else CHUNK_USDT
+    while done < amount_quote:
+        q = math.floor(min(chunk, amount_quote - done) * 100) / 100
         if q < 1:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Buy", "orderType": "Market", "qty": str(q)})
-        log(f"ORDER Buy {q} USDC {done+q}/{amount_usdc} USDC -> {res}")
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": str(q)})
+        log(f"ORDER Buy {q} {done+q}/{amount_quote} -> {res}")
         if res.get("retCode") != 0:
             break
         done += q
         time.sleep(0.5)
     return res
 
-def place_sell(price, amount_pepe):
-    total = math.floor(amount_pepe / 1000) * 1000
+def place_sell(symbol, amount_base):
+    step = 1000 if symbol == "PEPEUSDC" else 0.1
+    chunk = CHUNK_PEPE if symbol == "PEPEUSDC" else CHUNK_XRP
+    total = math.floor(amount_base / step) * step
     if total <= 0:
         return {}
     done = 0
     res = {}
     while done < total:
-        q = math.floor(min(CHUNK_PEPE, total - done) / 1000) * 1000
+        q = math.floor(min(chunk, total - done) / step) * step
         if q <= 0:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": SYMBOL, "side": "Sell", "orderType": "Market", "qty": str(int(q))})
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Sell", "orderType": "Market", "qty": str(int(q) if step >= 1 else q)})
         log(f"ORDER Sell {q} {done+q}/{total} -> {res}")
         if res.get("retCode") != 0:
             break
@@ -149,65 +98,78 @@ def place_sell(price, amount_pepe):
         time.sleep(0.5)
     return res
 
-def check():
-    global LAST_TRADED_CANDLE
-    if not check_lock.acquire(blocking=False):
-        return {"status": "busy"}
-    try:
-        try:
-            b = balance()
-            usdc = b.get("USDC", 0)
-            pepe = b.get("PEPE", 0)
-            ut_buy, ut_sell, prijs, candle_id = utbot()
-            log(f"CHECK: USDC={usdc} PEPE={pepe} PRICE={prijs} BUY={ut_buy} SELL={ut_sell} CANDLE={candle_id} LAST={LAST_TRADED_CANDLE}")
-            # AANPASSING: al op deze dichte candle gehandeld? Dan niks doen.
-            if candle_id is not None and candle_id == LAST_TRADED_CANDLE:
-                return {"status": "al-gehandeld-deze-candle"}
-            if ut_buy and usdc >= 1 and pepe < 1000:
-                r = place_buy(prijs, usdc)
-                if r.get("retCode") == 0:
-                    LAST_TRADED_CANDLE = candle_id
-                    tg(f"PEPE GEKOCHT voor {usdc} USDC @ {prijs}")
-                else:
-                    tg(f"BUY AFGEWEZEN: {r}")
-                return {"status": "bought", "result": r}
-            if ut_sell and pepe >= 1000:
-                r = place_sell(prijs, pepe)
-                if r.get("retCode") == 0:
-                    LAST_TRADED_CANDLE = candle_id
-                    tg(f"PEPE VERKOCHT: {pepe} @ {prijs}")
-                else:
-                    tg(f"SELL AFGEWEZEN: {r}")
-                return {"status": "sold", "result": r}
-            return {"status": "no-trade"}
-        except Exception as e:
-            log(f"CHECK FAIL {e}")
-            return {"status": "fail", "error": str(e)}
-    finally:
-        check_lock.release()
-
-def loop():
-    while True:
-        check()
-        time.sleep(60)
-
 @app.route("/")
 def home():
-    return "Pepebot-3 live"
+    return "Pepebot webhook live"
 
 @app.route("/health")
 def health():
     return "OK", 200
 
-@app.route("/check")
-def c():
-    return jsonify(check())
-
 @app.route("/test-key")
 def t():
     return jsonify(get("/v5/account/wallet-balance", {"accountType": "UNIFIED"}))
 
-threading.Thread(target=loop, daemon=True).start()
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    if not check_lock.acquire(blocking=False):
+        return jsonify({"status": "busy"}), 200
+    try:
+        data = request.get_json(force=True, silent=True) or {}
+        log(f"WEBHOOK BINNEN: {data}")
+        if data.get("secret") != WEBHOOK_SECRET:
+            return jsonify({"status": "verkeerde-secret"}), 200
+        symbol = data.get("symbol", "")
+        side = data.get("side", "").upper()
+        b = balance()
+        # PEPEUSDC = alleen USDC potje
+        if symbol == "PEPEUSDC" and side == "BUY":
+            usdc = b.get("USDC", 0)
+            if usdc < 1:
+                return jsonify({"status": "geen-USDC"})
+            r = place_buy(symbol, usdc)
+            if r.get("retCode") == 0:
+                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC")
+            else:
+                tg(f"BUY AFGEWEZEN: {r}")
+            return jsonify({"status": "bought", "result": r})
+        if symbol == "PEPEUSDC" and side == "SELL":
+            pepe = b.get("PEPE", 0)
+            if pepe < 1000:
+                return jsonify({"status": "geen-PEPE"})
+            r = place_sell(symbol, pepe)
+            if r.get("retCode") == 0:
+                tg(f"PEPE VERKOCHT via TradingView: {pepe}")
+            else:
+                tg(f"SELL AFGEWEZEN: {r}")
+            return jsonify({"status": "sold", "result": r})
+        # XRPUSDT = alleen USDT potje
+        if symbol == "XRPUSDT" and side == "BUY":
+            usdt = b.get("USDT", 0)
+            if usdt < 1:
+                return jsonify({"status": "geen-USDT"})
+            r = place_buy(symbol, usdt)
+            if r.get("retCode") == 0:
+                tg(f"XRP GEKOCHT via TradingView voor {usdt} USDT")
+            else:
+                tg(f"BUY AFGEWEZEN: {r}")
+            return jsonify({"status": "bought", "result": r})
+        if symbol == "XRPUSDT" and side == "SELL":
+            xrp = b.get("XRP", 0)
+            if xrp < 1:
+                return jsonify({"status": "geen-XRP"})
+            r = place_sell(symbol, xrp)
+            if r.get("retCode") == 0:
+                tg(f"XRP VERKOCHT via TradingView: {xrp}")
+            else:
+                tg(f"SELL AFGEWEZEN: {r}")
+            return jsonify({"status": "sold", "result": r})
+        return jsonify({"status": "onbekend-signaal"})
+    except Exception as e:
+        log(f"WEBHOOK FAIL {e}")
+        return jsonify({"status": "fail", "error": str(e)})
+    finally:
+        check_lock.release()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
