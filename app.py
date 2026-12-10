@@ -21,11 +21,10 @@ STATE = {}
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
-# ===== BYBIT HELPERS =====
-def sign(params):
-    qs = "&".join(f"{k}={v}" for k, v in sorted(params.items()))
-    sig = hmac.new(API_SECRET.encode(), qs.encode(), hashlib.sha256).hexdigest()
-    return qs + f"&sign={sig}"
+# ===== BYBIT HELPERS - V5 CORRECT =====
+def sign_v5(timestamp, recv_window, body_str=""):
+    payload = timestamp + API_KEY + recv_window + body_str
+    return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 def get_price(symbol):
     try:
@@ -39,9 +38,15 @@ def get_price(symbol):
 def get_balance(coin):
     try:
         ts = str(int(time.time() * 1000))
-        params = {"api_key": API_KEY, "timestamp": ts, "recv_window": "5000", "accountType": "UNIFIED"}
-        url = f"{BASE_URL}/v5/account/wallet-balance?{sign(params)}"
-        r = requests.get(url, headers={"X-BAPI-API-KEY": API_KEY}, timeout=10)
+        recv = "5000"
+        sig = sign_v5(ts, recv)
+        headers = {
+            "X-BAPI-API-KEY": API_KEY,
+            "X-BAPI-TIMESTAMP": ts,
+            "X-BAPI-RECV-WINDOW": recv,
+            "X-BAPI-SIGN": sig
+        }
+        r = requests.get(f"{BASE_URL}/v5/account/wallet-balance", params={"accountType": "UNIFIED"}, headers=headers, timeout=10)
         data = r.json()
         coins = data["result"]["list"][0]["coin"]
         for c in coins:
@@ -55,12 +60,17 @@ def get_balance(coin):
 def post(path, body):
     try:
         ts = str(int(time.time() * 1000))
-        body["api_key"] = API_KEY
-        body["timestamp"] = ts
-        body["recv_window"] = "5000"
-        qs = sign(body)
-        url = f"{BASE_URL}{path}?{qs}"
-        r = requests.post(url, headers={"X-BAPI-API-KEY": API_KEY}, timeout=10)
+        recv = "5000"
+        body_str = json.dumps(body)
+        sig = sign_v5(ts, recv, body_str)
+        headers = {
+            "X-BAPI-API-KEY": API_KEY,
+            "X-BAPI-TIMESTAMP": ts,
+            "X-BAPI-RECV-WINDOW": recv,
+            "X-BAPI-SIGN": sig,
+            "Content-Type": "application/json"
+        }
+        r = requests.post(f"{BASE_URL}{path}", headers=headers, data=body_str, timeout=10)
         return r.json()
     except Exception as e:
         log(f"POST FOUT {path}: {e}")
@@ -82,18 +92,15 @@ def place_buy(symbol):
         if not price:
             log(f"BUY {symbol}: geen prijs")
             return
-
         step, min_qty = get_qty_step(symbol)
         q = TRADE_USDT / price
         if step >= 1:
             q = int(q)
         else:
             q = round(q - (q % step), 8)
-
         if q < min_qty:
             log(f"BUY {symbol}: qty {q} te klein, min {min_qty}")
             return
-
         log(f"BUY {symbol} qty={q} price={price}")
         res = post("/v5/order/create", {
             "category": "spot",
@@ -115,7 +122,36 @@ def place_sell(symbol):
         if bal <= 0:
             log(f"SELL {symbol}: geen {base} saldo")
             return
-
         step, min_qty = get_qty_step(symbol)
         q = bal
-       
+        if step >= 1:
+            q = int(q)
+        else:
+            q = round(q - (q % step), 8)
+        if q < min_qty:
+            log(f"SELL {symbol}: qty {q} te klein, min {min_qty} bal was {bal}")
+            return
+        log(f"SELL {symbol} qty={q} bal={bal}")
+        res = post("/v5/order/create", {
+            "category": "spot",
+            "symbol": symbol,
+            "side": "Sell",
+            "orderType": "Market",
+            "qty": str(q)
+        })
+        log(f"SELL RESULT {symbol}: {res}")
+        if res.get("retCode") == 0:
+            STATE[symbol] = "SELL"
+    except Exception as e:
+        log(f"SELL FOUT {symbol}: {e}")
+
+# ===== WEBHOOK VAN TRADINGVIEW =====
+@app.route("/", methods=["GET"])
+def home():
+    return "Pepebot-3 online", 200
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    try:
+        data = request.get_json(force=True)
+        log(f"
