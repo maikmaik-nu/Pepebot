@@ -5,7 +5,6 @@ import hashlib
 import json
 import requests
 from flask import Flask, request, jsonify
-from threading import Thread
 
 app = Flask(__name__)
 
@@ -13,7 +12,7 @@ app = Flask(__name__)
 API_KEY = os.environ.get("BYBIT_API_KEY", "")
 API_SECRET = os.environ.get("BYBIT_API_SECRET", "")
 BASE_URL = "https://api.bybit.com"
-TRADE_USDT = float(os.environ.get("TRADE_USDT", "20"))
+TRADE_AMOUNT = float(os.environ.get("TRADE_USDT", "20"))
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "pepe123")
 
 STATE = {}
@@ -21,7 +20,7 @@ STATE = {}
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
-# ===== BYBIT HELPERS - V5 CORRECT =====
+# ===== BYBIT HELPERS - V5 =====
 def sign_v5(timestamp, recv_window, body_str=""):
     payload = timestamp + API_KEY + recv_window + body_str
     return hmac.new(API_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
@@ -93,7 +92,7 @@ def place_buy(symbol):
             log(f"BUY {symbol}: geen prijs")
             return
         step, min_qty = get_qty_step(symbol)
-        q = TRADE_USDT / price
+        q = TRADE_AMOUNT / price
         if step >= 1:
             q = int(q)
         else:
@@ -154,4 +153,23 @@ def home():
 def webhook():
     try:
         data = request.get_json(force=True)
-        log(f"
+        log(f"WEBHOOK ONTVANGEN: {data}")
+        if data.get("secret") != WEBHOOK_SECRET:
+            log("WEBHOOK: verkeerde secret")
+            return jsonify({"error": "wrong secret"}), 403
+        symbol = data.get("symbol", "PEPEUSDC")
+        action = str(data.get("action", "")).lower()
+        if action == "buy":
+            place_buy(symbol)
+        elif action == "sell":
+            place_sell(symbol)
+        else:
+            log(f"WEBHOOK: onbekende action {action}")
+        return jsonify({"ok": True}), 200
+    except Exception as e:
+        log(f"WEBHOOK FOUT: {e}")
+        return jsonify({"error": str(e)}), 500
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port)
