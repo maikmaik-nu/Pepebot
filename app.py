@@ -235,6 +235,15 @@ def webhook():
     finally:
         check_lock.release()
 
+# FIX voor gunicorn: loop start ook als Render gunicorn gebruikt, niet alleen bij python app.py
+_loop_started = False
+def start_loop():
+    global _loop_started
+    if not _loop_started:
+        _loop_started = True
+        threading.Thread(target=loop, daemon=True).start()
+
+start_loop()
+
 if __name__ == "__main__":
-    threading.Thread(target=loop, daemon=True).start()
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
