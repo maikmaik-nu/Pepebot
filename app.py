@@ -34,7 +34,8 @@ def sign_post(body_str, t):
 
 def get_public(path, params={}):
     try:
-        return requests.get(BASE_URL + path, params=params, timeout=10).json()
+        r = requests.get(BASE_URL + path, params=params, timeout=10)
+        return r.json()
     except Exception as e:
         log(f"PUBLIC GET FAIL {path} {e}")
         return {}
@@ -43,7 +44,8 @@ def get(path, params={}):
     t = str(int(time.time() * 1000))
     h = {"X-BAPI-API-KEY": API_KEY, "X-BAPI-SIGN": sign_get(params, t), "X-BAPI-TIMESTAMP": t, "X-BAPI-RECV-WINDOW": RECV_WINDOW}
     try:
-        return requests.get(BASE_URL + path, params=params, headers=h, timeout=10).json()
+        r = requests.get(BASE_URL + path, params=params, headers=h, timeout=10)
+        return r.json()
     except Exception as e:
         log(f"GET FAIL {path} {e}")
         return {}
@@ -53,7 +55,8 @@ def post(path, body={}):
     body_str = json.dumps(body, separators=(',', ':')) if body else ""
     h = {"X-BAPI-API-KEY": API_KEY, "X-BAPI-SIGN": sign_post(body_str, t), "X-BAPI-TIMESTAMP": t, "X-BAPI-RECV-WINDOW": RECV_WINDOW, "Content-Type": "application/json"}
     try:
-        return requests.post(BASE_URL + path, data=body_str, headers=h, timeout=10).json()
+        r = requests.post(BASE_URL + path, data=body_str, headers=h, timeout=10)
+        return r.json()
     except Exception as e:
         log(f"POST FAIL {path} {e}")
         return {"retCode": -1, "retMsg": str(e)}
@@ -71,18 +74,28 @@ def balance():
     for acct in ["SPOT", "UNIFIED"]:
         try:
             d = get("/v5/account/wallet-balance", {"accountType": acct})
+            if d.get("retCode") != 0:
+                log(f"BALANCE {acct} Bybit fout: {d}")
+                continue
             lists = d.get("result", {}).get("list", [])
             if not lists:
+                log(f"BALANCE {acct} leeg: {d}")
                 continue
             coins = lists[0].get("coin", [])
             for c in coins:
-                coin = c["coin"]
+                coin = c.get("coin", "")
                 if coin in b:
-                    avail = c.get("availableToWithdraw", c.get("availableBalance", c.get("walletBalance", 0)))
-                    try:
-                        b[coin] += float(avail or 0)
-                    except:
-                        pass
+                    vals = []
+                    for k in ["availableToWithdraw", "availableBalance", "walletBalance"]:
+                        try:
+                            v = c.get(k, 0)
+                            if v is None or v == "":
+                                continue
+                            vals.append(float(v))
+                        except:
+                            pass
+                    if vals:
+                        b[coin] += max(vals)
         except Exception as e:
             log(f"BALANCE FAIL {acct} {e}")
     log(f"BALANCE TOTAAL: {b}")
@@ -285,7 +298,7 @@ def webhook():
                 return jsonify({"status": "geen-USDC", "balance": b})
             r = place_buy(symbol, usdc)
             if r.get("retCode") == 0:
-                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC")
+                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
@@ -297,7 +310,7 @@ def webhook():
                 return jsonify({"status": "geen-PEPE", "balance": b})
             r = place_sell(symbol, pepe)
             if r.get("retCode") == 0:
-                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+                tg("PEPE VERKOCHT via TradingView")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
@@ -309,7 +322,7 @@ def webhook():
                 return jsonify({"status": "geen-USDT", "balance": b})
             r = place_buy(symbol, usdt)
             if r.get("retCode") == 0:
-                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdt} USDT")
+                tg(f"XRP GEKOCHT via TradingView voor {usdt} USDT")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
@@ -321,7 +334,7 @@ def webhook():
                 return jsonify({"status": "geen-XRP", "balance": b})
             r = place_sell(symbol, xrp)
             if r.get("retCode") == 0:
-                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+                tg("XRP VERKOCHT via TradingView")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
