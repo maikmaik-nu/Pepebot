@@ -11,8 +11,6 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 RECV_WINDOW = "5000"
-CHUNK_USDC = 10
-CHUNK_USDT = 10
 CHUNK_PEPE = 2500000
 CHUNK_XRP = 100
 check_lock = threading.Lock()
@@ -75,7 +73,6 @@ def balance():
             d = get("/v5/account/wallet-balance", {"accountType": acct})
             lists = d.get("result", {}).get("list", [])
             if not lists:
-                log(f"BALANCE {acct} leeg: {d}")
                 continue
             coins = lists[0].get("coin", [])
             for c in coins:
@@ -168,4 +165,184 @@ def calc_signal(symbol, candles):
     if not trs:
         return "HOLD", 0, 0, "NONE"
     atr = sum(trs[-14:]) / len(trs[-14:])
-    xatr = atr *
+    xatr = atr * 1.0
+    s = state[symbol]
+    price = candles[-1]["close"]
+    prev_close = candles[-2]["close"] if len(candles) >= 2 else price
+    if s["trailing"] is None:
+        s["trailing"] = price - xatr
+        s["trend"] = "UP"
+        return "HOLD", price, atr, s["trailing"]
+    old_trend = s["trend"]
+    if prev_close > s["trailing"] and price < s["trailing"]:
+        s["trend"] = "DOWN"
+    elif prev_close < s["trailing"] and price > s["trailing"]:
+        s["trend"] = "UP"
+    if s["trend"] == "UP":
+        s["trailing"] = max(s["trailing"], price - xatr)
+    else:
+        s["trailing"] = min(s["trailing"], price + xatr)
+    sig = "HOLD"
+    if old_trend == "DOWN" and s["trend"] == "UP":
+        sig = "BUY"
+    elif old_trend == "UP" and s["trend"] == "DOWN":
+        sig = "SELL"
+    return sig, price, atr, s["trailing"]
+
+def check_once():
+    b = balance()
+    log(f"CHECK: USDT={b.get('USDT',0)} USDC={b.get('USDC',0)} PEPE={b.get('PEPE',0)} XRP={b.get('XRP',0)}")
+    for sym in ["PEPEUSDC", "XRPUSDT"]:
+        try:
+            candles = get_candles(sym)
+            sig, price, atr, trailing = calc_signal(sym, candles)
+            log(f"SIGNAL {sym} price={price} ATR={atr} trailing={trailing} trend={state[sym]['trend']} SIGNAL={sig}")
+        except Exception as e:
+            log(f"{sym} CHECK FAIL {e}")
+
+def loop():
+    while True:
+        try:
+            check_once()
+        except Exception as e:
+            log(f"LOOP FAIL {e}")
+        time.sleep(60)
+
+@app.route("/")
+def home():
+    return "Pepebot webhook live"
+
+@app.route("/health")
+def health():
+    return "OK", 200
+
+@app.route("/status")
+def status():
+    return jsonify({"balance": balance(), "state": state})
+
+def parse_webhook():
+    data = request.get_json(force=True, silent=True)
+    if isinstance(data, dict) and data:
+        return data
+    raw = request.get_data(as_text=True) or ""
+    log(f"WEBHOOK RAW TEXT: {raw}")
+    if not raw:
+        return {}
+    try:
+        j = json.loads(raw)
+        if isinstance(j, dict):
+            return j
+    except:
+        pass
+    out = {}
+    if "pepe123" in raw:
+        out["secret"] = "pepe123"
+    m_sym = re.search(r'(PEPEUSDC|XRPUSDT|PEPE|XRP)', raw.upper())
+    if m_sym:
+        sym = m_sym.group(1)
+        if sym == "PEPE":
+            sym = "PEPEUSDC"
+        if sym == "XRP":
+            sym = "XRPUSDT"
+        out["symbol"] = sym
+    if "SELL" in raw.upper():
+        out["side"] = "SELL"
+    elif "BUY" in raw.upper():
+        out["side"] = "BUY"
+    return out
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    got_lock = check_lock.acquire(blocking=True, timeout=10)
+    if not got_lock:
+        log("WEBHOOK BUSY")
+        tg("WEBHOOK BUSY - signaal gemist")
+        return jsonify({"status": "busy"}), 200
+    try:
+        data = parse_webhook()
+        if isinstance(data, dict):
+            if "symbol" in data:
+                data["symbol"] = str(data["symbol"]).upper().strip().replace(".P", "")
+                if data["symbol"] == "PEPE":
+                    data["symbol"] = "PEPEUSDC"
+                if data["symbol"] == "XRP":
+                    data["symbol"] = "XRPUSDT"
+            if "side" in data:
+                data["side"] = str(data["side"]).upper().strip()
+        log(f"WEBHOOK BINNEN: {data}")
+        if data.get("secret") != WEBHOOK_SECRET:
+            log(f"WEBHOOK VERKEERDE SECRET: {data}")
+            tg(f"WEBHOOK VERKEERDE SECRET: {data}")
+            return jsonify({"status": "verkeerde-secret"}), 200
+        symbol = data.get("symbol", "")
+        side = data.get("side", "").upper()
+        b = balance()
+        if symbol == "PEPEUSDC" and side == "BUY":
+            usdc = b.get("USDC", 0)
+            if usdc < 1:
+                log(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
+                tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
+                return jsonify({"status": "geen-USDC", "balance": b})
+            r = place_buy(symbol, usdc)
+            if r.get("retCode") == 0:
+                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC")
+            else:
+                tg(f"BUY AFGEWEZEN: {r}")
+            return jsonify({"status": "bought", "result": r})
+        if symbol == "PEPEUSDC" and side == "SELL":
+            pepe = b.get("PEPE", 0)
+            if pepe < 1000:
+                log(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
+                tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
+                return jsonify({"status": "geen-PEPE", "balance": b})
+            r = place_sell(symbol, pepe)
+            if r.get("retCode") == 0:
+                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+            else:
+                tg(f"SELL AFGEWEZEN: {r}")
+            return jsonify({"status": "sold", "result": r})
+        if symbol == "XRPUSDT" and side == "BUY":
+            usdt = b.get("USDT", 0)
+            if usdt < 1:
+                log(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
+                tg(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
+                return jsonify({"status": "geen-USDT", "balance": b})
+            r = place_buy(symbol, usdt)
+            if r.get("retCode") == 0:
+                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdt} USDT")
+            else:
+                tg(f"BUY AFGEWEZEN: {r}")
+            return jsonify({"status": "bought", "result": r})
+        if symbol == "XRPUSDT" and side == "SELL":
+            xrp = b.get("XRP", 0)
+            if xrp < 1:
+                log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
+                tg(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
+                return jsonify({"status": "geen-XRP", "balance": b})
+            r = place_sell(symbol, xrp)
+            if r.get("retCode") == 0:
+                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+            else:
+                tg(f"SELL AFGEWEZEN: {r}")
+            return jsonify({"status": "sold", "result": r})
+        log(f"WEBHOOK ONBEKEND SIGNAAL: {data} saldo={b}")
+        tg(f"WEBHOOK ONBEKEND SIGNAAL: {data}")
+        return jsonify({"status": "onbekend-signaal"})
+    except Exception as e:
+        log(f"WEBHOOK FAIL {e}")
+        tg(f"WEBHOOK FAIL {e}")
+        return jsonify({"status": "fail", "error": str(e)})
+    finally:
+        check_lock.release()
+
+_loop_started = False
+def start_loop():
+    global _loop_started
+    if not _loop_started:
+        _loop_started = True
+        threading.Thread(target=loop, daemon=True).start()
+
+start_loop()
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
