@@ -62,19 +62,38 @@ def balance():
         log(f"BALANCE FAIL UNIFIED {e}")
         return {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
 
+def get_price(symbol):
+    d = get("/v5/market/tickers", {"category": "spot", "symbol": symbol})
+    lst = d.get("result", {}).get("list", [])
+    if not lst:
+        raise Exception(f"Geen prijs voor {symbol}: {d}")
+    return float(lst[0]["lastPrice"])
+
 def place_buy(symbol, amount_quote):
     if amount_quote <= 0:
         return {}
+    price = get_price(symbol)
+    if price <= 0:
+        return {"retCode": -1, "retMsg": "Geen geldige prijs"}
+    if symbol == "PEPEUSDC":
+        step = 1000
+        chunk = CHUNK_PEPE
+    else:
+        step = 0.1
+        chunk = CHUNK_XRP
+    usable_quote = amount_quote * 0.998
+    total_base = math.floor((usable_quote / price) / step) * step
+    if total_base <= 0:
+        return {"retCode": -1, "retMsg": "Te weinig saldo na omrekenen"}
     done = 0
     res = {}
-    amount_quote = math.floor(amount_quote * 100) / 100
-    chunk = CHUNK_USDC if symbol == "PEPEUSDC" else CHUNK_USDT
-    while done < amount_quote:
-        q = math.floor(min(chunk, amount_quote - done) * 100) / 100
-        if q < 1:
+    log(f"BUY START {symbol} saldo={amount_quote} prijs={price} totaal_base={total_base}")
+    while done < total_base:
+        q = math.floor(min(chunk, total_base - done) / step) * step
+        if q <= 0:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": str(q)})
-        log(f"ORDER Buy {q} {done+q}/{amount_quote} -> {res}")
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": str(int(q) if step >= 1 else q)})
+        log(f"ORDER Buy {q} {done+q}/{total_base} -> {res}")
         if res.get("retCode") != 0:
             break
         done += q
