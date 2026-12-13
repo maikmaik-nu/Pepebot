@@ -291,6 +291,7 @@ def webhook():
         side = data.get("side", "").upper()
         b = balance()
         if symbol == "PEPEUSDC" and side == "BUY":
+            # BIJKOPEN TOEGESTAAN: ook als je al PEPE hebt, gewoon kopen met resterende USDC
             usdc = b.get("USDC", 0)
             if usdc < 1:
                 log(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
@@ -315,6 +316,7 @@ def webhook():
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
         if symbol == "XRPUSDT" and side == "BUY":
+            # BIJKOPEN TOEGESTAAN: ook als je al XRP hebt, gewoon kopen met resterende USDT
             usdt = b.get("USDT", 0)
             if usdt < 1:
                 log(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
