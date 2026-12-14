@@ -67,31 +67,35 @@ def tg(m):
 
 def balance():
     b = {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
-    for acct in ["UNIFIED", "SPOT"]:
-        try:
-            d = get("/v5/account/wallet-balance", {"accountType": acct})
-            if d.get("retCode") != 0:
-                log(f"BALANCE {acct} Bybit fout: {d}")
-                continue
-            lists = d.get("result", {}).get("list", [])
-            if not lists:
-                continue
-            coins = lists[0].get("coin", [])
-            found = False
+    # Probeer UNIFIED, daarna FUND. Log alles rauw zodat we zien wat Bybit echt stuurt.
+    for acct in ["UNIFIED", "FUND"]:
+        d = get("/v5/account/wallet-balance", {"accountType": acct})
+        log(f"BALANCE {acct} RAW: {d}")
+        if d.get("retCode") != 0:
+            continue
+        lists = d.get("result", {}).get("list", [])
+        for item in lists:
+            coins = item.get("coin", [])
             for c in coins:
                 coin = c.get("coin", "")
-                if coin in b:
+                if coin not in b:
+                    continue
+                # Pak wat er ook maar in zit, niet alleen availableToWithdraw
+                vals = []
+                for k in ["availableToWithdraw", "availableBalance", "walletBalance", "equity", "usdValue"]:
                     try:
-                        v = float(c.get("availableToWithdraw") or 0)
+                        v = c.get(k)
+                        if v is None or v == "":
+                            continue
+                        vals.append(float(v))
                     except:
-                        v = 0
-                    if v > 0:
-                        b[coin] += v
-                        found = True
-            if found:
-                break
-        except Exception as e:
-            log(f"BALANCE FAIL {acct} {e}")
+                        pass
+                if vals:
+                    # Tel niet dubbel als we FUND + UNIFIED allebei doen: neem max per account, tel alleen op als nog 0
+                    if b[coin] == 0:
+                        b[coin] = max(vals)
+                    else:
+                        b[coin] = max(b[coin], max(vals))
     log(f"BALANCE TOTAAL: {b}")
     return b
 
@@ -259,7 +263,7 @@ def webhook():
                 return jsonify({"status": "geen-USDC", "balance": b})
             r = place_buy(symbol, usdc)
             if r.get("retCode") == 0:
-                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC")
+                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
@@ -271,7 +275,7 @@ def webhook():
                 return jsonify({"status": "geen-PEPE", "balance": b})
             r = place_sell(symbol, pepe)
             if r.get("retCode") == 0:
-                tg("PEPE VERKOCHT via TradingView")
+                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
@@ -283,7 +287,7 @@ def webhook():
                 return jsonify({"status": "geen-USDT", "balance": b})
             r = place_buy(symbol, usdt)
             if r.get("retCode") == 0:
-                tg(f"XRP GEKOCHT via TradingView voor {usdt} USDT")
+                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdt} USDT")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
@@ -295,7 +299,7 @@ def webhook():
                 return jsonify({"status": "geen-XRP", "balance": b})
             r = place_sell(symbol, xrp)
             if r.get("retCode") == 0:
-                tg("XRP VERKOCHT via TradingView")
+                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
