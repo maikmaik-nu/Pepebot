@@ -3,22 +3,18 @@ from flask import Flask, request, jsonify
 
 app = Flask(__name__)
 
-API_KEY = os.getenv("BYBIT_API_KEY", "")
-API_SECRET = os.getenv("BYBIT_API_SECRET", "")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "pepe123")
+API_KEY = (os.getenv("BYBIT_API_KEY") or "").strip()
+API_SECRET = (os.getenv("BYBIT_API_SECRET") or "").strip()
+WEBHOOK_SECRET = (os.getenv("WEBHOOK_SECRET") or "pepe123").strip()
 BASE_URL = "https://api.bybit.eu"
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+TELEGRAM_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 
 RECV_WINDOW = "5000"
 CHUNK_PEPE = 2500000
 CHUNK_XRP = 100
 check_lock = threading.Lock()
-
-state = {
-    "PEPEUSDC": {"trend": None, "trailing": None},
-    "XRPUSDT": {"trend": None, "trailing": None},
-}
+_last_webhook = {}
 
 def log(m):
     print(m, flush=True)
@@ -71,7 +67,7 @@ def tg(m):
 
 def balance():
     b = {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
-    for acct in ["SPOT", "UNIFIED"]:
+    for acct in ["UNIFIED", "SPOT"]:
         try:
             d = get("/v5/account/wallet-balance", {"accountType": acct})
             if d.get("retCode") != 0:
@@ -79,23 +75,21 @@ def balance():
                 continue
             lists = d.get("result", {}).get("list", [])
             if not lists:
-                log(f"BALANCE {acct} leeg: {d}")
                 continue
             coins = lists[0].get("coin", [])
+            found = False
             for c in coins:
                 coin = c.get("coin", "")
                 if coin in b:
-                    vals = []
-                    for k in ["availableToWithdraw", "availableBalance", "walletBalance"]:
-                        try:
-                            v = c.get(k, 0)
-                            if v is None or v == "":
-                                continue
-                            vals.append(float(v))
-                        except:
-                            pass
-                    if vals:
-                        b[coin] += max(vals)
+                    try:
+                        v = float(c.get("availableToWithdraw") or 0)
+                    except:
+                        v = 0
+                    if v > 0:
+                        b[coin] += v
+                        found = True
+            if found:
+                break
         except Exception as e:
             log(f"BALANCE FAIL {acct} {e}")
     log(f"BALANCE TOTAAL: {b}")
@@ -107,6 +101,12 @@ def get_price(symbol):
     if not lst:
         raise Exception(f"Geen prijs voor {symbol}: {d}")
     return float(lst[0]["lastPrice"])
+
+def fmt_qty(q, step):
+    if step >= 1:
+        return str(int(round(q)))
+    decimals = int(round(-math.log10(step)))
+    return f"{round(q, decimals):.{decimals}f}"
 
 def place_buy(symbol, amount_quote):
     if amount_quote <= 0:
@@ -131,7 +131,7 @@ def place_buy(symbol, amount_quote):
         q = math.floor(min(chunk, total_base - done) / step) * step
         if q <= 0:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": str(int(q) if step >= 1 else q)})
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": fmt_qty(q, step)})
         log(f"ORDER Buy {q} {done+q}/{total_base} -> {res}")
         if res.get("retCode") != 0:
             log(f"BUY STOP: {res}")
@@ -153,7 +153,7 @@ def place_sell(symbol, amount_base):
         q = math.floor(min(chunk, total - done) / step) * step
         if q <= 0:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Sell", "orderType": "Market", "qty": str(int(q) if step >= 1 else q)})
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Sell", "orderType": "Market", "qty": fmt_qty(q, step)})
         log(f"ORDER Sell {q} {done+q}/{total} -> {res}")
         if res.get("retCode") != 0:
             log(f"SELL STOP: {res}")
@@ -162,56 +162,9 @@ def place_sell(symbol, amount_base):
         time.sleep(0.5)
     return res
 
-def get_candles(symbol, interval="15", limit=100):
-    d = get_public("/v5/market/kline", {"category": "spot", "symbol": symbol, "interval": interval, "limit": str(limit)})
-    lst = d.get("result", {}).get("list", [])
-    out = []
-    for k in reversed(lst):
-        out.append({"open": float(k[1]), "high": float(k[2]), "low": float(k[3]), "close": float(k[4])})
-    return out
-
-def calc_signal(symbol, candles):
-    trs = []
-    for i in range(1, len(candles)):
-        h, l, pc = candles[i]["high"], candles[i]["low"], candles[i-1]["close"]
-        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
-    if not trs:
-        return "HOLD", 0, 0, "NONE"
-    atr = sum(trs[-14:]) / len(trs[-14:])
-    xatr = atr * 1.0
-    s = state[symbol]
-    price = candles[-1]["close"]
-    prev_close = candles[-2]["close"] if len(candles) >= 2 else price
-    if s["trailing"] is None:
-        s["trailing"] = price - xatr
-        s["trend"] = "UP"
-        return "HOLD", price, atr, s["trailing"]
-    old_trend = s["trend"]
-    if prev_close > s["trailing"] and price < s["trailing"]:
-        s["trend"] = "DOWN"
-    elif prev_close < s["trailing"] and price > s["trailing"]:
-        s["trend"] = "UP"
-    if s["trend"] == "UP":
-        s["trailing"] = max(s["trailing"], price - xatr)
-    else:
-        s["trailing"] = min(s["trailing"], price + xatr)
-    sig = "HOLD"
-    if old_trend == "DOWN" and s["trend"] == "UP":
-        sig = "BUY"
-    elif old_trend == "UP" and s["trend"] == "DOWN":
-        sig = "SELL"
-    return sig, price, atr, s["trailing"]
-
 def check_once():
     b = balance()
     log(f"CHECK: USDT={b.get('USDT',0)} USDC={b.get('USDC',0)} PEPE={b.get('PEPE',0)} XRP={b.get('XRP',0)}")
-    for sym in ["PEPEUSDC", "XRPUSDT"]:
-        try:
-            candles = get_candles(sym)
-            sig, price, atr, trailing = calc_signal(sym, candles)
-            log(f"SIGNAL {sym} price={price} ATR={atr} trailing={trailing} trend={state[sym]['trend']} SIGNAL={sig}")
-        except Exception as e:
-            log(f"{sym} CHECK FAIL {e}")
 
 def loop():
     while True:
@@ -231,7 +184,7 @@ def health():
 
 @app.route("/status")
 def status():
-    return jsonify({"balance": balance(), "state": state})
+    return jsonify({"balance": balance()})
 
 def parse_webhook():
     data = request.get_json(force=True, silent=True)
@@ -266,11 +219,13 @@ def parse_webhook():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    got_lock = check_lock.acquire(blocking=True, timeout=10)
+    raw = request.get_data(as_text=True) or ""
+    log(f"WEBHOOK BINNEN RAW: {raw}")
+    got_lock = check_lock.acquire(blocking=True, timeout=120)
     if not got_lock:
         log("WEBHOOK BUSY")
         tg("WEBHOOK BUSY - signaal gemist")
-        return jsonify({"status": "busy"}), 200
+        return jsonify({"status": "busy"}), 429
     try:
         data = parse_webhook()
         if isinstance(data, dict):
@@ -289,9 +244,14 @@ def webhook():
             return jsonify({"status": "verkeerde-secret"}), 200
         symbol = data.get("symbol", "")
         side = data.get("side", "").upper()
+        key = f"{symbol}-{side}"
+        now = time.time()
+        if key in _last_webhook and now - _last_webhook[key] < 30:
+            log(f"WEBHOOK DUBBEL genegeerd: {key}")
+            return jsonify({"status": "dubbel-genegeerd"})
+        _last_webhook[key] = now
         b = balance()
         if symbol == "PEPEUSDC" and side == "BUY":
-            # BIJKOPEN TOEGESTAAN: ook als je al PEPE hebt, gewoon kopen met resterende USDC
             usdc = b.get("USDC", 0)
             if usdc < 1:
                 log(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
@@ -316,7 +276,6 @@ def webhook():
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
         if symbol == "XRPUSDT" and side == "BUY":
-            # BIJKOPEN TOEGESTAAN: ook als je al XRP hebt, gewoon kopen met resterende USDT
             usdt = b.get("USDT", 0)
             if usdt < 1:
                 log(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
@@ -360,4 +319,4 @@ def start_loop():
 start_loop()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)), threaded=True)
