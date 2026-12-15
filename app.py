@@ -67,7 +67,6 @@ def tg(m):
 
 def balance():
     b = {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
-    # Probeer UNIFIED, daarna FUND. Log alles rauw zodat we zien wat Bybit echt stuurt.
     for acct in ["UNIFIED", "FUND"]:
         d = get("/v5/account/wallet-balance", {"accountType": acct})
         log(f"BALANCE {acct} RAW: {d}")
@@ -80,7 +79,6 @@ def balance():
                 coin = c.get("coin", "")
                 if coin not in b:
                     continue
-                # Pak wat er ook maar in zit, niet alleen availableToWithdraw
                 vals = []
                 for k in ["availableToWithdraw", "availableBalance", "walletBalance", "equity", "usdValue"]:
                     try:
@@ -91,7 +89,6 @@ def balance():
                     except:
                         pass
                 if vals:
-                    # Tel niet dubbel als we FUND + UNIFIED allebei doen: neem max per account, tel alleen op als nog 0
                     if b[coin] == 0:
                         b[coin] = max(vals)
                     else:
@@ -135,7 +132,7 @@ def place_buy(symbol, amount_quote):
         q = math.floor(min(chunk, total_base - done) / step) * step
         if q <= 0:
             break
-        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": fmt_qty(q, step)})
+        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": fmt_qty(q, step), "marketUnit": "baseCoin"})
         log(f"ORDER Buy {q} {done+q}/{total_base} -> {res}")
         if res.get("retCode") != 0:
             log(f"BUY STOP: {res}")
@@ -323,4 +320,4 @@ def start_loop():
 start_loop()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)), threaded=True)
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
