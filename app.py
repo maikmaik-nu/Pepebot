@@ -102,12 +102,8 @@ def place_buy(symbol, amount_quote):
     price = get_price(symbol)
     if price <= 0:
         return {"retCode": -1, "retMsg": "Geen geldige prijs"}
-    if symbol == "PEPEUSDC":
-        step = 1000
-        chunk = CHUNK_PEPE
-    else:
-        step = 0.1
-        chunk = CHUNK_XRP
+    step = 1000 if symbol == "PEPEUSDC" else 0.1
+    chunk = CHUNK_PEPE if symbol == "PEPEUSDC" else CHUNK_XRP
     usable_quote = amount_quote * 0.998
     total_base = math.floor((usable_quote / price) / step) * step
     if total_base <= 0:
@@ -204,97 +200,77 @@ def parse_webhook():
         out["side"] = "BUY"
     return out
 
+def do_trade(symbol, side):
+    with check_lock:
+        try:
+            b = balance()
+            if symbol == "PEPEUSDC" and side == "BUY":
+                usdc = b.get("USDC", 0)
+                if usdc < 1:
+                    log(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
+                    tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
+                    return
+                r = place_buy(symbol, usdc)
+                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+            elif symbol == "PEPEUSDC" and side == "SELL":
+                pepe = b.get("PEPE", 0)
+                if pepe < 1000:
+                    log(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
+                    tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
+                    return
+                r = place_sell(symbol, pepe)
+                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+            elif symbol == "XRPUSDC" and side == "BUY":
+                usdc = b.get("USDC", 0)
+                if usdc < 1:
+                    log(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
+                    tg(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
+                    return
+                r = place_buy(symbol, usdc)
+                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+            elif symbol == "XRPUSDC" and side == "SELL":
+                xrp = b.get("XRP", 0)
+                if xrp < 1:
+                    log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
+                    tg(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
+                    return
+                r = place_sell(symbol, xrp)
+                tg("XRP VERKOCHT via TradingView" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+            else:
+                log(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side} saldo={b}")
+                tg(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side}")
+        except Exception as e:
+            log(f"WEBHOOK FAIL {e}")
+            tg(f"WEBHOOK FAIL {e}")
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    got_lock = check_lock.acquire(blocking=True, timeout=120)
-    if not got_lock:
-        log("WEBHOOK BUSY")
-        tg("WEBHOOK BUSY - signaal gemist")
-        return jsonify({"status": "busy"}), 429
-    try:
-        data = parse_webhook()
-        if isinstance(data, dict):
-            if "symbol" in data:
-                data["symbol"] = str(data["symbol"]).upper().strip().replace(".P", "")
-                if data["symbol"] == "PEPE":
-                    data["symbol"] = "PEPEUSDC"
-                if data["symbol"] == "XRP":
-                    data["symbol"] = "XRPUSDC"
-                if data["symbol"] == "XRPUSDT":
-                    data["symbol"] = "XRPUSDC"
-            if "side" in data:
-                data["side"] = str(data["side"]).upper().strip()
-        log(f"WEBHOOK BINNEN: {data}")
-        if data.get("secret") != WEBHOOK_SECRET:
-            log(f"WEBHOOK VERKEERDE SECRET: {data}")
-            tg(f"WEBHOOK VERKEERDE SECRET: {data}")
-            return jsonify({"status": "verkeerde-secret"}), 200
-        symbol = data.get("symbol", "")
-        side = data.get("side", "").upper()
-        key = f"{symbol}-{side}"
-        now = time.time()
-        if key in _last_webhook and now - _last_webhook[key] < 30:
-            log(f"WEBHOOK DUBBEL genegeerd: {key}")
-            return jsonify({"status": "dubbel-genegeerd"})
-        _last_webhook[key] = now
-        b = balance()
-        if symbol == "PEPEUSDC" and side == "BUY":
-            usdc = b.get("USDC", 0)
-            if usdc < 1:
-                log(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
-                tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
-                return jsonify({"status": "geen-USDC", "balance": b})
-            r = place_buy(symbol, usdc)
-            if r.get("retCode") == 0:
-                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC")
-            else:
-                tg(f"BUY AFGEWEZEN: {r}")
-            return jsonify({"status": "bought", "result": r})
-        if symbol == "PEPEUSDC" and side == "SELL":
-            pepe = b.get("PEPE", 0)
-            if pepe < 1000:
-                log(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
-                tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
-                return jsonify({"status": "geen-PEPE", "balance": b})
-            r = place_sell(symbol, pepe)
-            if r.get("retCode") == 0:
-                tg("PEPE VERKOCHT via TradingView")
-            else:
-                tg(f"SELL AFGEWEZEN: {r}")
-            return jsonify({"status": "sold", "result": r})
-        if symbol == "XRPUSDC" and side == "BUY":
-            usdc = b.get("USDC", 0)
-            if usdc < 1:
-                log(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
-                tg(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
-                return jsonify({"status": "geen-USDC", "balance": b})
-            r = place_buy(symbol, usdc)
-            if r.get("retCode") == 0:
-                tg(f"XRP GEKOCHT via TradingView voor {usdc} USDC")
-            else:
-                tg(f"BUY AFGEWEZEN: {r}")
-            return jsonify({"status": "bought", "result": r})
-        if symbol == "XRPUSDC" and side == "SELL":
-            xrp = b.get("XRP", 0)
-            if xrp < 1:
-                log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
-                tg(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
-                return jsonify({"status": "geen-XRP", "balance": b})
-            r = place_sell(symbol, xrp)
-            if r.get("retCode") == 0:
-                tg("XRP VERKOCHT via TradingView")
-            else:
-                tg(f"SELL AFGEWEZEN: {r}")
-            return jsonify({"status": "sold", "result": r})
-        log(f"WEBHOOK ONBEKEND SIGNAAL: {data} saldo={b}")
-        tg(f"WEBHOOK ONBEKEND SIGNAAL: {data}")
-        return jsonify({"status": "onbekend-signaal"})
-    except Exception as e:
-        log(f"WEBHOOK FAIL {e}")
-        tg(f"WEBHOOK FAIL {e}")
-        return jsonify({"status": "fail", "error": str(e)})
-    finally:
-        check_lock.release()
+    data = parse_webhook()
+    if isinstance(data, dict):
+        if "symbol" in data:
+            data["symbol"] = str(data["symbol"]).upper().strip().replace(".P", "")
+            if data["symbol"] == "PEPE":
+                data["symbol"] = "PEPEUSDC"
+            if data["symbol"] == "XRP":
+                data["symbol"] = "XRPUSDC"
+            if data["symbol"] == "XRPUSDT":
+                data["symbol"] = "XRPUSDC"
+        if "side" in data:
+            data["side"] = str(data["side"]).upper().strip()
+    log(f"WEBHOOK BINNEN: {data}")
+    if data.get("secret") != WEBHOOK_SECRET:
+        log(f"WEBHOOK VERKEERDE SECRET: {data}")
+        return jsonify({"status": "verkeerde-secret"}), 200
+    symbol = data.get("symbol", "")
+    side = data.get("side", "").upper()
+    key = f"{symbol}-{side}"
+    now = time.time()
+    if key in _last_webhook and now - _last_webhook[key] < 30:
+        log(f"WEBHOOK DUBBEL genegeerd: {key}")
+        return jsonify({"status": "dubbel-genegeerd"})
+    _last_webhook[key] = now
+    threading.Thread(target=do_trade, args=(symbol, side), daemon=True).start()
+    return jsonify({"status": "ok"})
 
 _loop_started = False
 def start_loop():
