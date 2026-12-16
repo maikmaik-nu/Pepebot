@@ -99,6 +99,9 @@ def fmt_qty(q, step):
 def place_buy(symbol, amount_quote):
     if amount_quote <= 0:
         return {"retCode": -1, "retMsg": "Geen saldo"}
+    if amount_quote < 5:
+        log(f"BUY overgeslagen te klein: {amount_quote} < 5")
+        return {"retCode": 0, "retMsg": "te-klein-dust"}
     price = get_price(symbol)
     if price <= 0:
         return {"retCode": -1, "retMsg": "Geen geldige prijs"}
@@ -127,6 +130,13 @@ def place_buy(symbol, amount_quote):
 def place_sell(symbol, amount_base):
     step = 1000 if symbol == "PEPEUSDC" else 0.1
     chunk = CHUNK_PEPE if symbol == "PEPEUSDC" else CHUNK_XRP
+    try:
+        price = get_price(symbol)
+        if amount_base * price < 5:
+            log(f"SELL overgeslagen te klein: {amount_base} x {price} = {amount_base*price} < 5 dust")
+            return {"retCode": 0, "retMsg": "te-klein-dust"}
+    except Exception as e:
+        log(f"SELL prijs check fail {e}")
     total = math.floor(amount_base / step) * step
     if total <= 0:
         return {"retCode": -1, "retMsg": f"Te weinig base: {amount_base}"}
@@ -186,13 +196,13 @@ def parse_webhook():
     out = {}
     if "pepe123" in raw:
         out["secret"] = "pepe123"
-    m_sym = re.search(r'(PEPEUSDC|XRPUSDC|PEPE|XRP)', raw.upper())
+    m_sym = re.search(r'(PEPEUSDC|XRPUSDT|XRPUSDC|PEPE|XRP)', raw.upper())
     if m_sym:
         sym = m_sym.group(1)
         if sym == "PEPE":
             sym = "PEPEUSDC"
         if sym == "XRP":
-            sym = "XRPUSDC"
+            sym = "XRPUSDT"
         out["symbol"] = sym
     if "SELL" in raw.upper():
         out["side"] = "SELL"
@@ -211,7 +221,7 @@ def do_trade(symbol, side):
                     tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
                     return
                 r = place_buy(symbol, usdc)
-                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
             elif symbol == "PEPEUSDC" and side == "SELL":
                 pepe = b.get("PEPE", 0)
                 if pepe < 1000:
@@ -219,16 +229,21 @@ def do_trade(symbol, side):
                     tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
                     return
                 r = place_sell(symbol, pepe)
-                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
-            elif symbol == "XRPUSDC" and side == "BUY":
-                usdc = b.get("USDC", 0)
-                if usdc < 1:
-                    log(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
-                    tg(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
+                tg("PEPE VERKOCHT via TradingView" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+            elif symbol in ("XRPUSDT", "XRPUSDC") and side == "BUY":
+                if symbol == "XRPUSDT":
+                    quote = b.get("USDT", 0)
+                    pot = "USDT"
+                else:
+                    quote = b.get("USDC", 0)
+                    pot = "USDC"
+                if quote < 1:
+                    log(f"BUY XRP AFGEWEZEN geen-{pot} saldo={b}")
+                    tg(f"BUY XRP AFGEWEZEN geen-{pot} saldo={b}")
                     return
-                r = place_buy(symbol, usdc)
-                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
-            elif symbol == "XRPUSDC" and side == "SELL":
+                r = place_buy(symbol, quote)
+                tg(f"XRP GEKOCHT via TradingView voor {quote} {pot}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+            elif symbol in ("XRPUSDT", "XRPUSDC") and side == "SELL":
                 xrp = b.get("XRP", 0)
                 if xrp < 1:
                     log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
@@ -248,13 +263,16 @@ def webhook():
     data = parse_webhook()
     if isinstance(data, dict):
         if "symbol" in data:
-            data["symbol"] = str(data["symbol"]).upper().strip().replace(".P", "")
+            s = str(data["symbol"]).upper().strip().replace(".P", "")
+            if ":" in s:
+                s = s.split(":")[-1]
+            if "/" in s:
+                s = s.replace("/", "")
+            data["symbol"] = s
             if data["symbol"] == "PEPE":
                 data["symbol"] = "PEPEUSDC"
             if data["symbol"] == "XRP":
-                data["symbol"] = "XRPUSDC"
-            if data["symbol"] == "XRPUSDT":
-                data["symbol"] = "XRPUSDC"
+                data["symbol"] = "XRPUSDT"
         if "side" in data:
             data["side"] = str(data["side"]).upper().strip()
     log(f"WEBHOOK BINNEN: {data}")
