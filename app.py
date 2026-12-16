@@ -11,8 +11,8 @@ TELEGRAM_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "").strip()
 TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 
 RECV_WINDOW = "5000"
-CHUNK_PEPE = 2500000
-CHUNK_XRP = 100
+CHUNK_PEPE = 100000000
+CHUNK_XRP = 10000
 check_lock = threading.Lock()
 _last_webhook = {}
 
@@ -67,32 +67,19 @@ def tg(m):
 
 def balance():
     b = {"USDC": 0, "PEPE": 0, "USDT": 0, "XRP": 0}
-    for acct in ["UNIFIED", "FUND"]:
-        d = get("/v5/account/wallet-balance", {"accountType": acct})
-        log(f"BALANCE {acct} RAW: {d}")
-        if d.get("retCode") != 0:
-            continue
-        lists = d.get("result", {}).get("list", [])
-        for item in lists:
-            coins = item.get("coin", [])
-            for c in coins:
-                coin = c.get("coin", "")
-                if coin not in b:
-                    continue
-                vals = []
-                for k in ["availableToWithdraw", "availableBalance", "walletBalance", "equity", "usdValue"]:
-                    try:
-                        v = c.get(k)
-                        if v is None or v == "":
-                            continue
-                        vals.append(float(v))
-                    except:
-                        pass
-                if vals:
-                    if b[coin] == 0:
-                        b[coin] = max(vals)
-                    else:
-                        b[coin] = max(b[coin], max(vals))
+    d = get("/v5/account/wallet-balance", {"accountType": "UNIFIED"})
+    if d.get("retCode") != 0:
+        log(f"BALANCE FAIL: {d.get('retMsg')}")
+        return b
+    for item in d.get("result", {}).get("list", []):
+        for c in item.get("coin", []):
+            coin = c.get("coin", "")
+            if coin not in b:
+                continue
+            try:
+                b[coin] = float(c.get("walletBalance") or 0)
+            except:
+                pass
     log(f"BALANCE TOTAAL: {b}")
     return b
 
@@ -192,7 +179,6 @@ def parse_webhook():
     if isinstance(data, dict) and data:
         return data
     raw = request.get_data(as_text=True) or ""
-    log(f"WEBHOOK RAW TEXT: {raw}")
     if not raw:
         return {}
     try:
@@ -204,13 +190,13 @@ def parse_webhook():
     out = {}
     if "pepe123" in raw:
         out["secret"] = "pepe123"
-    m_sym = re.search(r'(PEPEUSDC|XRPUSDT|PEPE|XRP)', raw.upper())
+    m_sym = re.search(r'(PEPEUSDC|XRPUSDC|PEPE|XRP)', raw.upper())
     if m_sym:
         sym = m_sym.group(1)
         if sym == "PEPE":
             sym = "PEPEUSDC"
         if sym == "XRP":
-            sym = "XRPUSDT"
+            sym = "XRPUSDC"
         out["symbol"] = sym
     if "SELL" in raw.upper():
         out["side"] = "SELL"
@@ -220,8 +206,6 @@ def parse_webhook():
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
-    raw = request.get_data(as_text=True) or ""
-    log(f"WEBHOOK BINNEN RAW: {raw}")
     got_lock = check_lock.acquire(blocking=True, timeout=120)
     if not got_lock:
         log("WEBHOOK BUSY")
@@ -235,7 +219,9 @@ def webhook():
                 if data["symbol"] == "PEPE":
                     data["symbol"] = "PEPEUSDC"
                 if data["symbol"] == "XRP":
-                    data["symbol"] = "XRPUSDT"
+                    data["symbol"] = "XRPUSDC"
+                if data["symbol"] == "XRPUSDT":
+                    data["symbol"] = "XRPUSDC"
             if "side" in data:
                 data["side"] = str(data["side"]).upper().strip()
         log(f"WEBHOOK BINNEN: {data}")
@@ -260,7 +246,7 @@ def webhook():
                 return jsonify({"status": "geen-USDC", "balance": b})
             r = place_buy(symbol, usdc)
             if r.get("retCode") == 0:
-                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC")
+                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
@@ -272,23 +258,23 @@ def webhook():
                 return jsonify({"status": "geen-PEPE", "balance": b})
             r = place_sell(symbol, pepe)
             if r.get("retCode") == 0:
-                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+                tg("PEPE VERKOCHT via TradingView")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
-        if symbol == "XRPUSDT" and side == "BUY":
-            usdt = b.get("USDT", 0)
-            if usdt < 1:
-                log(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
-                tg(f"BUY XRP AFGEWEZEN geen-USDT saldo={b}")
-                return jsonify({"status": "geen-USDT", "balance": b})
-            r = place_buy(symbol, usdt)
+        if symbol == "XRPUSDC" and side == "BUY":
+            usdc = b.get("USDC", 0)
+            if usdc < 1:
+                log(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
+                tg(f"BUY XRP AFGEWEZEN geen-USDC saldo={b}")
+                return jsonify({"status": "geen-USDC", "balance": b})
+            r = place_buy(symbol, usdc)
             if r.get("retCode") == 0:
-                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdt} USDT")
+                tg(f"XRP GEKOCHT via TradingView voor {usdc} USDC")
             else:
                 tg(f"BUY AFGEWEZEN: {r}")
             return jsonify({"status": "bought", "result": r})
-        if symbol == "XRPUSDT" and side == "SELL":
+        if symbol == "XRPUSDC" and side == "SELL":
             xrp = b.get("XRP", 0)
             if xrp < 1:
                 log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
@@ -296,7 +282,7 @@ def webhook():
                 return jsonify({"status": "geen-XRP", "balance": b})
             r = place_sell(symbol, xrp)
             if r.get("retCode") == 0:
-                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】")
+                tg("XRP VERKOCHT via TradingView")
             else:
                 tg(f"SELL AFGEWEZEN: {r}")
             return jsonify({"status": "sold", "result": r})
