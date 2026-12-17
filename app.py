@@ -102,29 +102,13 @@ def place_buy(symbol, amount_quote):
     if amount_quote < 5:
         log(f"BUY overgeslagen te klein: {amount_quote} < 5")
         return {"retCode": 2, "retMsg": "te-klein-dust"}
-    price = get_price(symbol)
-    if price <= 0:
-        return {"retCode": -1, "retMsg": "Geen geldige prijs"}
-    step = 1000 if symbol == "PEPEUSDC" else 0.1
-    chunk = CHUNK_PEPE if symbol == "PEPEUSDC" else CHUNK_XRP
-    usable_quote = amount_quote * 0.998
-    total_base = math.floor((usable_quote / price) / step) * step
-    if total_base <= 0:
-        return {"retCode": -1, "retMsg": f"Te weinig saldo: quote={amount_quote} prijs={price}"}
-    done = 0
-    res = {}
-    log(f"BUY START {symbol} saldo={amount_quote} prijs={price} totaal_base={total_base}")
-    while done < total_base:
-        q = math.floor(min(chunk, total_base - done) / step) * step
-        if q <= 0:
-            break
-        res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": fmt_qty(q, step), "marketUnit": "baseCoin"})
-        log(f"ORDER Buy {q} {done+q}/{total_base} -> {res}")
-        if res.get("retCode") != 0:
-            log(f"BUY STOP: {res}")
-            break
-        done += q
-        time.sleep(0.5)
+    # FIX: koop voor quote-bedrag (USDC/USDT), niet in aantal coins.
+    # Zo faalt hij niet als de prijs snel stijgt.
+    usable_quote = math.floor(amount_quote * 0.995 * 100) / 100
+    qty = f"{usable_quote:.2f}"
+    log(f"BUY START {symbol} saldo={amount_quote} koop_voor={qty} quote")
+    res = post("/v5/order/create", {"category": "spot", "symbol": symbol, "side": "Buy", "orderType": "Market", "qty": qty, "marketUnit": "quoteCoin"})
+    log(f"ORDER Buy {symbol} voor {qty} -> {res}")
     return res
 
 def place_sell(symbol, amount_base):
@@ -221,7 +205,7 @@ def do_trade(symbol, side):
                     tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
                     return
                 r = place_buy(symbol, usdc)
-                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else "PEPE BUY OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"BUY AFGEWEZEN: {r}")
+                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC" if r.get("retCode") == 0 else "PEPE BUY OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"BUY AFGEWEZEN: {r}")
             elif symbol == "PEPEUSDC" and side == "SELL":
                 pepe = b.get("PEPE", 0)
                 if pepe < 1000:
@@ -229,75 +213,4 @@ def do_trade(symbol, side):
                     tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
                     return
                 r = place_sell(symbol, pepe)
-                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else "PEPE SELL OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"SELL AFGEWEZEN: {r}")
-            elif symbol in ("XRPUSDT", "XRPUSDC") and side == "BUY":
-                if symbol == "XRPUSDT":
-                    quote = b.get("USDT", 0)
-                    pot = "USDT"
-                else:
-                    quote = b.get("USDC", 0)
-                    pot = "USDC"
-                if quote < 1:
-                    log(f"BUY XRP AFGEWEZEN geen-{pot} saldo={b}")
-                    tg(f"BUY XRP AFGEWEZEN geen-{pot} saldo={b}")
-                    return
-                r = place_buy(symbol, quote)
-                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {quote} {pot}" if r.get("retCode") == 0 else "XRP BUY OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"BUY AFGEWEZEN: {r}")
-            elif symbol in ("XRPUSDT", "XRPUSDC") and side == "SELL":
-                xrp = b.get("XRP", 0)
-                if xrp < 1:
-                    log(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
-                    tg(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
-                    return
-                r = place_sell(symbol, xrp)
-                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else "XRP SELL OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"SELL AFGEWEZEN: {r}")
-            else:
-                log(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side} saldo={b}")
-                tg(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side}")
-        except Exception as e:
-            log(f"WEBHOOK FAIL {e}")
-            tg(f"WEBHOOK FAIL {e}")
-
-@app.route("/webhook", methods=["POST"])
-def webhook():
-    data = parse_webhook()
-    if isinstance(data, dict):
-        if "symbol" in data:
-            s = str(data["symbol"]).upper().strip().replace(".P", "")
-            if ":" in s:
-                s = s.split(":")[-1]
-            if "/" in s:
-                s = s.replace("/", "")
-            data["symbol"] = s
-            if data["symbol"] == "PEPE":
-                data["symbol"] = "PEPEUSDC"
-            if data["symbol"] == "XRP":
-                data["symbol"] = "XRPUSDT"
-        if "side" in data:
-            data["side"] = str(data["side"]).upper().strip()
-    log(f"WEBHOOK BINNEN: {data}")
-    if data.get("secret") != WEBHOOK_SECRET:
-        log(f"WEBHOOK VERKEERDE SECRET: {data}")
-        return jsonify({"status": "verkeerde-secret"}), 200
-    symbol = data.get("symbol", "")
-    side = data.get("side", "").upper()
-    key = f"{symbol}-{side}"
-    now = time.time()
-    if key in _last_webhook and now - _last_webhook[key] < 30:
-        log(f"WEBHOOK DUBBEL genegeerd: {key}")
-        return jsonify({"status": "dubbel-genegeerd"})
-    _last_webhook[key] = now
-    threading.Thread(target=do_trade, args=(symbol, side), daemon=True).start()
-    return jsonify({"status": "ok"})
-
-_loop_started = False
-def start_loop():
-    global _loop_started
-    if not _loop_started:
-        _loop_started = True
-        threading.Thread(target=loop, daemon=True).start()
-
-start_loop()
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
+                tg("PEPE VERKOCHT via TradingView" if r.get("retCode") == 0 else "PEPE SELL OVERGESLAGEN dust <5" if r.get("
