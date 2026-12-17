@@ -101,7 +101,7 @@ def place_buy(symbol, amount_quote):
         return {"retCode": -1, "retMsg": "Geen saldo"}
     if amount_quote < 5:
         log(f"BUY overgeslagen te klein: {amount_quote} < 5")
-        return {"retCode": 0, "retMsg": "te-klein-dust"}
+        return {"retCode": 2, "retMsg": "te-klein-dust"}
     price = get_price(symbol)
     if price <= 0:
         return {"retCode": -1, "retMsg": "Geen geldige prijs"}
@@ -134,7 +134,7 @@ def place_sell(symbol, amount_base):
         price = get_price(symbol)
         if amount_base * price < 5:
             log(f"SELL overgeslagen te klein: {amount_base} x {price} = {amount_base*price} < 5 dust")
-            return {"retCode": 0, "retMsg": "te-klein-dust"}
+            return {"retCode": 2, "retMsg": "te-klein-dust"}
     except Exception as e:
         log(f"SELL prijs check fail {e}")
     total = math.floor(amount_base / step) * step
@@ -221,7 +221,7 @@ def do_trade(symbol, side):
                     tg(f"BUY PEPE AFGEWEZEN geen-USDC saldo={b}")
                     return
                 r = place_buy(symbol, usdc)
-                tg(f"PEPE GEKOCHT via TradingView voor {usdc} USDC" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+                tg(f"PEPE GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {usdc} USDC" if r.get("retCode") == 0 else "PEPE BUY OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"BUY AFGEWEZEN: {r}")
             elif symbol == "PEPEUSDC" and side == "SELL":
                 pepe = b.get("PEPE", 0)
                 if pepe < 1000:
@@ -229,7 +229,7 @@ def do_trade(symbol, side):
                     tg(f"SELL PEPE AFGEWEZEN geen-PEPE saldo={b}")
                     return
                 r = place_sell(symbol, pepe)
-                tg("PEPE VERKOCHT via TradingView" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+                tg("PEPE VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else "PEPE SELL OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"SELL AFGEWEZEN: {r}")
             elif symbol in ("XRPUSDT", "XRPUSDC") and side == "BUY":
                 if symbol == "XRPUSDT":
                     quote = b.get("USDT", 0)
@@ -242,7 +242,7 @@ def do_trade(symbol, side):
                     tg(f"BUY XRP AFGEWEZEN geen-{pot} saldo={b}")
                     return
                 r = place_buy(symbol, quote)
-                tg(f"XRP GEKOCHT via TradingView voor {quote} {pot}" if r.get("retCode") == 0 else f"BUY AFGEWEZEN: {r}")
+                tg(f"XRP GEKOCHT via 【entity-TradingView¦canonical_name=TradingView】 voor {quote} {pot}" if r.get("retCode") == 0 else "XRP BUY OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"BUY AFGEWEZEN: {r}")
             elif symbol in ("XRPUSDT", "XRPUSDC") and side == "SELL":
                 xrp = b.get("XRP", 0)
                 if xrp < 1:
@@ -250,7 +250,7 @@ def do_trade(symbol, side):
                     tg(f"SELL XRP AFGEWEZEN geen-XRP saldo={b}")
                     return
                 r = place_sell(symbol, xrp)
-                tg("XRP VERKOCHT via TradingView" if r.get("retCode") == 0 else f"SELL AFGEWEZEN: {r}")
+                tg("XRP VERKOCHT via 【entity-TradingView¦canonical_name=TradingView】" if r.get("retCode") == 0 else "XRP SELL OVERGESLAGEN dust <5" if r.get("retCode") == 2 else f"SELL AFGEWEZEN: {r}")
             else:
                 log(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side} saldo={b}")
                 tg(f"WEBHOOK ONBEKEND SIGNAAL: {symbol} {side}")
